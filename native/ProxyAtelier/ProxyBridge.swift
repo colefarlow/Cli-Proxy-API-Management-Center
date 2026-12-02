@@ -2,6 +2,13 @@ import AppKit
 import WebKit
 
 final class ProxyBridge: NSObject, WKScriptMessageHandlerWithReply, URLSessionTaskDelegate {
+    private static let helperStatuses: Set<String> = ["updated", "unchanged", "skipped", "not_needed", "dry_run"]
+    private static let helperReasons: Set<String> = [
+        "quota_read_failed", "incomplete_weekly_window", "invalid_weekly_utilization",
+        "invalid_weekly_reset", "stale_or_naive_weekly_reset", "work_credential_unavailable",
+        "invalid_reserve_roles", "reserve_roles_unavailable", "reserve_proof_write_failed",
+        "priority_write_failed", "priority_write_failed_rollback_incomplete"
+    ]
     private(set) var host: String = UserDefaults.standard.string(forKey: "selectedProxyHost") == "linuxbox2" ? "linuxbox2" : "macbook"
     var onSwitchHost: (() -> Void)?
     private lazy var session: URLSession = {
@@ -56,18 +63,45 @@ final class ProxyBridge: NSObject, WKScriptMessageHandlerWithReply, URLSessionTa
         } catch { replyHandler(nil, "Local authentication unavailable") }
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+    private static func latestHelperStatus(_ log: String) -> (status: String?, reason: String?) {
+        // LaunchAgent stdout and stderr share the file. A newer error must not revive an older success.
+        guard let line = log.split(whereSeparator: \.isNewline).last(where: {
+            !$0.trimmingCharacters(in: .whitespaces).isEmpty
+        }), let data = line.data(using: .utf8),
+              let entry = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let status = entry["status"] as? String, helperStatuses.contains(status) else {
+            return (nil, nil)
+        }
+        let reason = (entry["reason"] as? String).flatMap { helperReasons.contains($0) ? $0 : nil }
+        return (status, reason)
+    }
     private func helperStatus(reply: @escaping (Any?, String?) -> Void) {
         DispatchQueue.global(qos: .utility).async {
             let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/cliproxyapi/priority-helper.log")
-            let log = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
-            let summary = log.split(separator: "\n").reversed().compactMap { line -> [String: Any]? in guard let data = line.data(using: .utf8) else { return nil }; return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] }.first
+            // Read the mtime first so an append after reading cannot refresh the age of old data.
             let modified = (try? FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate]) as? Date
+            let log = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+            let summary = Self.latestHelperStatus(log)
             let task = Process(); task.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-            task.arguments = ["print", "gui/\(getuid())/com.colefarlow.cliproxy-priority"]
-            task.standardOutput = FileHandle.nullDevice; task.standardError = FileHandle.nullDevice
+            task.arguments = ["list"]
+            let output = Pipe()
+            task.standardOutput = output; task.standardError = FileHandle.nullDevice
             let enabled: Bool
-            do { try task.run(); task.waitUntilExit(); enabled = task.terminationStatus == 0 } catch { enabled = false }
-            let result: [String: Any] = ["enabled": enabled, "lastRun": modified.map { ISO8601DateFormatter().string(from: $0) } as Any? ?? NSNull(), "lastStatus": summary?["status"] ?? NSNull()]
+            do {
+                try task.run()
+                let listing = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                task.waitUntilExit()
+                enabled = task.terminationStatus == 0 && listing.split(whereSeparator: \.isNewline).contains { line in
+                    let columns = line.split(whereSeparator: \.isWhitespace)
+                    return columns.count == 3 && columns[2] == "com.colefarlow.cliproxy-priority"
+                }
+            } catch { enabled = false }
+            let result: [String: Any] = [
+                "enabled": enabled,
+                "lastRun": modified.map { ISO8601DateFormatter().string(from: $0) } as Any? ?? NSNull(),
+                "lastStatus": summary.status as Any? ?? NSNull(),
+                "lastReason": summary.reason as Any? ?? NSNull()
+            ]
             self.respondJSON(result, reply: reply)
         }
     }

@@ -7,9 +7,13 @@ on:
       - main
       - dev
 
+permissions:
+  contents: read
+
 jobs:
   verify:
-    runs-on: [self-hosted, Linux, X64]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64, ci-9950x, atelier-ci]
 
     steps:
       - name: Checkout code

@@ -7,7 +7,7 @@ on:
 
 jobs:
   build-and-release:
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: [self-hosted, Linux, X64, ci-9950x, atelier-release]
 
     permissions:
       contents: write

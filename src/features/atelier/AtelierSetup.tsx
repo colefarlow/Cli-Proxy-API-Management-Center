@@ -28,7 +28,10 @@ export function AtelierSetup() {
             </span>
             <div>
               <h3>{t(`atelier.setting_${check.id}`)}</h3>
-              <p>{t(`atelier.detail_${check.id}`)}</p>
+              <p>
+                {t(`atelier.${check.detailKey ?? `detail_${check.id}`}`)}
+                {check.noteKey ? ` ${t(`atelier.${check.noteKey}`)}` : null}
+              </p>
             </div>
             <span className="atelier-check-value">{check.value}</span>
             <span className={`atelier-state ${check.state}`}>

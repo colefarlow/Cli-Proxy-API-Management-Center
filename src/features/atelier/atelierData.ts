@@ -19,11 +19,14 @@ export interface HelperStatus {
   enabled: boolean;
   lastRun: string | null;
   lastStatus: string | null;
+  lastReason?: string | null;
 }
 export interface SetupCheck {
   id: string;
   state: 'on' | 'off' | 'unknown';
   value: string;
+  detailKey?: string;
+  noteKey?: string;
 }
 
 export function quotaWindow(value: unknown): QuotaWindow | null {
@@ -60,6 +63,34 @@ export function summarizeAccounts(accounts: AuthFileItem[]) {
   };
 }
 
+function priorityNote(helper: HelperStatus): string {
+  if (!helper.enabled) return 'priority_helper_stopped';
+  if (!helper.lastStatus || ['updated', 'unchanged'].includes(helper.lastStatus)) {
+    return 'priority_no_recent_check';
+  }
+  switch (helper.lastReason) {
+    case 'quota_read_failed':
+      return 'priority_quota_read_failed';
+    case 'incomplete_weekly_window':
+    case 'invalid_weekly_utilization':
+    case 'invalid_weekly_reset':
+    case 'stale_or_naive_weekly_reset':
+      return 'priority_quota_incomplete';
+    case 'work_credential_unavailable':
+      return 'priority_work_account_unavailable';
+    case 'invalid_reserve_roles':
+    case 'reserve_roles_unavailable':
+    case 'reserve_proof_write_failed':
+      return 'priority_reserve_check_failed';
+    case 'priority_write_failed':
+      return 'priority_update_failed';
+    case 'priority_write_failed_rollback_incomplete':
+      return 'priority_restore_failed';
+    default:
+      return 'priority_run_failed';
+  }
+}
+
 export function recommendationChecks(
   config: RecordValue,
   accounts: AuthFileItem[],
@@ -67,6 +98,8 @@ export function recommendationChecks(
 ): SetupCheck[] {
   const routing = record(config.routing);
   const retries = record(routing.retry);
+  const rounds = retries['request-retry'];
+  const credentialCap = retries['max-retry-credentials'];
   const streaming = record(record(config.requests).streaming);
   const codex = accounts.filter(
     (account) => (account.provider ?? account.type) === 'codex' && !account.disabled
@@ -78,20 +111,18 @@ export function recommendationChecks(
   });
   const booleanLabel = (value: unknown, invert = false) =>
     typeof value === 'boolean' ? ((invert ? !value : value) ? 'On' : 'Off') : '—';
+  const helperAge = helper?.lastRun ? Date.now() - Date.parse(helper.lastRun) : NaN;
+  const priorityVerified =
+    helper?.enabled &&
+    ['updated', 'unchanged'].includes(helper.lastStatus ?? '') &&
+    helperAge > -60_000 &&
+    helperAge < 35 * 60_000;
   return [
     {
       id: 'priority',
-      state:
-        helper === null
-          ? 'unknown'
-          : helper.enabled &&
-              ['updated', 'unchanged'].includes(helper.lastStatus ?? '') &&
-              helper.lastRun !== null &&
-              Date.now() - Date.parse(helper.lastRun) > -60_000 &&
-              Date.now() - Date.parse(helper.lastRun) < 35 * 60_000
-            ? 'on'
-            : 'off',
+      state: helper === null ? 'unknown' : priorityVerified ? 'on' : 'off',
       value: '15 min',
+      ...(helper && !priorityVerified ? { noteKey: priorityNote(helper) } : {}),
     },
     check('strategy', routing.strategy, 'fill-first', String(routing.strategy ?? '—')),
     check(
@@ -129,14 +160,15 @@ export function recommendationChecks(
       false,
       booleanLabel(record(routing.cooldown)['disable-cooling'], true)
     ),
-    check(
-      'retries',
-      retries['request-retry'] === undefined
-        ? undefined
-        : retries['request-retry'] === 2 && retries['max-retry-credentials'] === 3,
-      true,
-      `${String(retries['request-retry'] ?? '—')} / ${String(retries['max-retry-credentials'] ?? '—')}`
-    ),
+    {
+      ...check(
+        'retries',
+        rounds === undefined ? undefined : rounds === 2 && (credentialCap === 3 || credentialCap === 4),
+        true,
+        `${String(rounds ?? '—')} / ${String(credentialCap ?? '—')}`
+      ),
+      ...(credentialCap === 4 ? { detailKey: 'detail_retries_four' } : {}),
+    },
     check(
       'retrywait',
       retries['max-retry-interval'],

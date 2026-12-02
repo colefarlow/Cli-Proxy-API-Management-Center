@@ -22,6 +22,40 @@ describe('Atelier observations', () => {
     expect(checks.find((check) => check.id === 'affinity')?.state).toBe('off');
     expect(checks.find((check) => check.id === 'retries')?.state).toBe('off');
   });
+  test('verifies both supported retry caps and describes the observed cap', () => {
+    const retry = (cap: number) =>
+      recommendationChecks(
+        { routing: { retry: { 'request-retry': 2, 'max-retry-credentials': cap } } },
+        [],
+        null
+      ).find((check) => check.id === 'retries');
+
+    expect(retry(3)).toMatchObject({ state: 'on', value: '2 / 3' });
+    expect(retry(4)).toMatchObject({
+      state: 'on',
+      value: '2 / 4',
+      detailKey: 'detail_retries_four',
+    });
+    expect(retry(0)?.state).toBe('off');
+  });
+  test('explains a failed helper check with a known reason without changing its cadence', () => {
+    const helper = { enabled: true, lastRun: new Date().toISOString(), lastStatus: 'skipped' };
+    const priority = (lastReason: string) =>
+      recommendationChecks({}, [], { ...helper, lastReason }).find((check) => check.id === 'priority');
+
+    expect(priority('quota_read_failed')).toMatchObject({
+      state: 'off',
+      value: '15 min',
+      noteKey: 'priority_quota_read_failed',
+    });
+    expect(priority('stale_or_naive_weekly_reset')?.noteKey).toBe('priority_quota_incomplete');
+    expect(priority('unexpected_reason')?.noteKey).toBe('priority_run_failed');
+    expect(
+      recommendationChecks({}, [], { ...helper, lastStatus: 'unchanged' }).find(
+        (check) => check.id === 'priority'
+      )
+    ).toMatchObject({ state: 'on', value: '15 min' });
+  });
   test('recognizes a weekly-only Codex window without labeling it five-hour', () => {
     const result = codexQuota({
       primary_window: { limit_window_seconds: 604800, used_percent: 77 },
