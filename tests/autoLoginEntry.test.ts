@@ -49,6 +49,14 @@ describe('auto-login entry (plan A)', () => {
     expect(resolveLoginRedirect(null)).toBe('/');
     expect(resolveLoginRedirect(undefined)).toBe('/');
   });
+
+  test('desktop routes follow live authentication and expose reconnect after logout', async () => {
+    const source = await Bun.file('src/features/atelier/DesktopEntry.tsx').text();
+    expect(source).toContain('useAuthStore((state) => state.isAuthenticated)');
+    expect(source).toContain('if (!window.proxyAtelier || isAuthenticated) return children;');
+    expect(source).toContain("t('login.submit_button')");
+    expect(source).toMatch(/\}, \[attempt\]\);/);
+  });
 });
 
 describe('restorable session detection', () => {

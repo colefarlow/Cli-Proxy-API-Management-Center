@@ -1,7 +1,16 @@
 import AppKit
+import Darwin
 import WebKit
 
 final class ProxyBridge: NSObject, WKScriptMessageHandlerWithReply, URLSessionTaskDelegate {
+    struct PageContext {
+        let host: String
+        let generation = UUID().uuidString
+
+        func matches(_ payload: [String: Any]) -> Bool {
+            payload["pageHost"] as? String == host && payload["pageGeneration"] as? String == generation
+        }
+    }
     private static let helperStatuses: Set<String> = ["updated", "unchanged", "skipped", "not_needed", "dry_run"]
     private static let helperReasons: Set<String> = [
         "quota_read_failed", "incomplete_weekly_window", "invalid_weekly_utilization",
@@ -9,7 +18,9 @@ final class ProxyBridge: NSObject, WKScriptMessageHandlerWithReply, URLSessionTa
         "invalid_reserve_roles", "reserve_roles_unavailable", "reserve_proof_write_failed",
         "priority_write_failed", "priority_write_failed_rollback_incomplete"
     ]
-    private(set) var host: String = UserDefaults.standard.string(forKey: "selectedProxyHost") == "linuxbox2" ? "linuxbox2" : "macbook"
+    private(set) var pageContext = PageContext(
+        host: UserDefaults.standard.string(forKey: "selectedProxyHost") == "linuxbox2" ? "linuxbox2" : "macbook"
+    )
     var onSwitchHost: (() -> Void)?
     private lazy var session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -22,9 +33,12 @@ final class ProxyBridge: NSObject, WKScriptMessageHandlerWithReply, URLSessionTa
               let payload = message.body as? [String: Any], let action = payload["action"] as? String else {
             replyHandler(nil, "Invalid desktop request"); return
         }
+        let origin = pageContext
+        guard origin.matches(payload) else { replyHandler(nil, "Proxy view changed"); return }
         if action == "switchHost" {
             guard let selection = payload["host"] as? String, ["macbook", "linuxbox2"].contains(selection) else { replyHandler(nil, "Unknown host"); return }
-            host = selection; UserDefaults.standard.set(host, forKey: "selectedProxyHost")
+            pageContext = PageContext(host: selection)
+            UserDefaults.standard.set(selection, forKey: "selectedProxyHost")
             replyHandler(["ok": true], nil); onSwitchHost?(); return
         }
         if action == "renameAccount" {
@@ -42,7 +56,7 @@ final class ProxyBridge: NSObject, WKScriptMessageHandlerWithReply, URLSessionTa
               (path.hasPrefix("/v8/management/") || (path == "/v1/models" && payload["method"] as? String == "GET")),
               let method = payload["method"] as? String,
               ["GET", "POST", "PUT", "PATCH", "DELETE"].contains(method) else { replyHandler(nil, "Unsupported management request"); return }
-        if host == "linuxbox2" { remote(payload: payload, reply: replyHandler); return }
+        if origin.host == "linuxbox2" { remote(payload: payload, reply: replyHandler); return }
         if path == "/v8/management/atelier/status" && method == "GET" {
             helperStatus(reply: replyHandler); return
         }
@@ -109,16 +123,33 @@ final class ProxyBridge: NSObject, WKScriptMessageHandlerWithReply, URLSessionTa
         guard let data = try? JSONSerialization.data(withJSONObject: result) else { DispatchQueue.main.async { reply(nil, "Observation unavailable") }; return }
         DispatchQueue.main.async { reply(["status": 200, "headers": ["content-type": "application/json"], "body": data.base64EncodedString()], nil) }
     }
+    private static func exchange(_ task: Process, input: Data) throws -> Data {
+        let stdin = Pipe(), stdout = Pipe()
+        let writer = stdin.fileHandleForWriting, reader = stdout.fileHandleForReading
+        task.standardInput = stdin; task.standardOutput = stdout; task.standardError = FileHandle.nullDevice
+        // SSH can exit while a large upload is still writing. Let the write throw instead of signaling the app.
+        guard fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        try task.run()
+        defer {
+            try? writer.close()
+            try? reader.close()
+            if task.isRunning { task.terminate(); task.waitUntilExit() }
+        }
+        try writer.write(contentsOf: input)
+        try writer.close()
+        let bytes = try reader.readToEnd() ?? Data()
+        task.waitUntilExit()
+        return bytes
+    }
     private func remote(payload: [String: Any], reply: @escaping (Any?, String?) -> Void) {
         guard let scriptURL = Bundle.main.url(forResource: "remote_request", withExtension: "py"), let script = try? String(contentsOf: scriptURL, encoding: .utf8), let input = try? JSONSerialization.data(withJSONObject: payload) else { reply(nil, "Remote connection unavailable"); return }
         DispatchQueue.global(qos: .userInitiated).async {
             let task = Process(); task.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
             task.arguments = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "linuxbox2", "python3 -c " + "'" + script.replacingOccurrences(of: "'", with: "'\\''") + "'"]
-            let stdin = Pipe(), stdout = Pipe()
-            task.standardInput = stdin; task.standardOutput = stdout; task.standardError = FileHandle.nullDevice
             do {
-                try task.run(); stdin.fileHandleForWriting.write(input); try? stdin.fileHandleForWriting.close()
-                let bytes = stdout.fileHandleForReading.readDataToEndOfFile(); task.waitUntilExit()
+                let bytes = try Self.exchange(task, input: input)
                 guard task.terminationStatus == 0, let result = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { DispatchQueue.main.async { reply(nil, "LinuxBox2 connection unavailable") }; return }
                 DispatchQueue.main.async { reply(result, nil) }
             } catch { DispatchQueue.main.async { reply(nil, "LinuxBox2 connection unavailable") } }

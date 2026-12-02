@@ -35,14 +35,20 @@ final class AtelierWindowController: NSWindowController, WKNavigationDelegate, W
         let names = UserDefaults.standard.dictionary(forKey: "accountDisplayNames") as? [String: String] ?? [:]
         let nameData = (try? JSONSerialization.data(withJSONObject: names)) ?? Data("{}".utf8)
         let nameJSON = String(data: nameData, encoding: .utf8) ?? "{}"
+        let context = bridge.pageContext
         let script = """
-        window.proxyAtelier = Object.freeze({
-          host: '\(bridge.host)',
-          accountNames: \(nameJSON),
-          renameAccount: (identity, value) => window.webkit.messageHandlers.transport.postMessage({action:'renameAccount', identity, value}),
-          request: payload => window.webkit.messageHandlers.transport.postMessage({action:'request', ...payload}),
-          switchHost: host => window.webkit.messageHandlers.transport.postMessage({action:'switchHost', host})
-        });
+        (() => {
+          const pageHost = '\(context.host)';
+          const pageGeneration = '\(context.generation)';
+          const post = payload => window.webkit.messageHandlers.transport.postMessage({...payload, pageHost, pageGeneration});
+          window.proxyAtelier = Object.freeze({
+            host: pageHost,
+            accountNames: \(nameJSON),
+            renameAccount: (identity, value) => post({action:'renameAccount', identity, value}),
+            request: payload => post({...payload, action:'request'}),
+            switchHost: host => post({action:'switchHost', host})
+          });
+        })();
         """
         webView.configuration.userContentController.removeAllUserScripts()
         webView.configuration.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
