@@ -14,13 +14,6 @@ export interface AccountQuota {
   weekly: QuotaWindow | null;
   short: QuotaWindow | null;
   error: boolean;
-  provider: 'claude' | 'codex';
-  authIndex: string;
-  connectionRevision: number;
-  fileGeneration: number;
-  credentialIdentity: string;
-  checkedAt: string;
-  observedAt: string | null;
 }
 export interface HelperStatus {
   enabled: boolean;

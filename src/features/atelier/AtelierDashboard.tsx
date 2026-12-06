@@ -3,8 +3,6 @@ import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Glyph } from './Glyph';
 import { useAtelier } from './AtelierContext';
-import { quotaTargetKey } from './quotaPolling';
-import { getQuotaSourceIdentity } from '@/utils/quota/identity';
 import { accountIdentity, useAccountNames } from './accountNames';
 import { RenameAccountButton } from './RenameAccountButton';
 import { summarizeAccounts, type QuotaWindow } from './atelierData';
@@ -67,16 +65,7 @@ export function AtelierDashboard() {
     (account) => (account.provider ?? account.type) === 'claude' && !account.disabled
   );
   const remaining = claude
-    .map(
-      (account) =>
-        quotas[
-          quotaTargetKey({
-            provider: 'claude',
-            authIndex: typeof account.authIndex === 'string' ? account.authIndex : '',
-            credentialIdentity: getQuotaSourceIdentity(account),
-          })
-        ]?.weekly?.remaining
-    )
+    .map((account) => quotas[account.name]?.weekly?.remaining)
     .filter((value): value is number => value !== undefined && value !== null);
   const average =
     remaining.length === claude.length && claude.length
@@ -143,16 +132,7 @@ export function AtelierDashboard() {
         <div className="atelier-account-list">
           {filtered.map((account) => {
             const kind = String(account.provider ?? account.type);
-            const quota =
-              kind === 'claude' || kind === 'codex'
-                ? quotas[
-                    quotaTargetKey({
-                      provider: kind,
-                      authIndex: typeof account.authIndex === 'string' ? account.authIndex : '',
-                      credentialIdentity: getQuotaSourceIdentity(account),
-                    })
-                  ]
-                : undefined;
+            const quota = quotas[account.name];
             const email = account.email || account.name;
             const title =
               names[accountIdentity(account)] ??

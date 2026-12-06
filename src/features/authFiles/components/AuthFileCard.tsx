@@ -14,7 +14,7 @@ import {
   IconTrash2,
 } from '@/components/ui/icons';
 import { ProviderStatusBar } from '@/components/providers/ProviderStatusBar';
-import type { AuthFileItem } from '@/types';
+import type { AuthFileItem, ClaudeQuotaState } from '@/types';
 import { statusBarDataFromRecentRequests } from '@/utils/recentRequests';
 import { formatDateTimeValue, formatFileSize } from '@/utils/format';
 import {
@@ -51,6 +51,8 @@ export type AuthFileCardProps = {
   manualRefreshing: Record<string, boolean>;
   cooldownResetting: Record<string, boolean>;
   quotaFilterType: AuthFileQuotaFilter;
+  atelierClaudeQuota?: ClaudeQuotaState;
+  onAtelierClaudeRefresh?: () => Promise<void>;
   statusBarCache: Map<string, AuthFileStatusBarData>;
   /** One-time entrance delay; null/undefined disables entrance motion. */
   entranceDelayMs?: number | null;
@@ -77,6 +79,8 @@ export function AuthFileCard(props: AuthFileCardProps) {
     manualRefreshing,
     cooldownResetting,
     quotaFilterType,
+    atelierClaudeQuota,
+    onAtelierClaudeRefresh,
     statusBarCache,
     entranceDelayMs,
     onShowModels,
@@ -269,7 +273,13 @@ export function AuthFileCard(props: AuthFileCardProps) {
       )}
 
       {showQuotaLayout && quotaType && (
-        <AuthFileQuotaSection file={file} quotaType={quotaType} disableControls={disableControls} />
+        <AuthFileQuotaSection
+          file={file}
+          quotaType={quotaType}
+          disableControls={disableControls}
+          atelierClaudeQuota={atelierClaudeQuota}
+          onAtelierClaudeRefresh={onAtelierClaudeRefresh}
+        />
       )}
 
       <footer className={styles.actions}>

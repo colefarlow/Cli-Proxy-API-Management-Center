@@ -33,7 +33,6 @@ export interface QuotaCardState {
   status: 'idle' | 'loading' | 'success' | 'error';
   error?: string;
   errorStatus?: number;
-  refreshing?: boolean;
 }
 
 export interface QuotaAdapter {

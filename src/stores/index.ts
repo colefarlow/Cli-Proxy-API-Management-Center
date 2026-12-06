@@ -12,8 +12,5 @@ export { useModelsStore } from './useModelsStore';
 export {
   captureQuotaCacheGeneration,
   commitIfQuotaCacheCurrent,
-  isClaudeQuotaStateCurrent,
-  stampClaudeQuotaState,
   useQuotaStore,
-  type QuotaCacheGeneration,
 } from './useQuotaStore';

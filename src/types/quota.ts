@@ -216,15 +216,8 @@ export interface ClaudeQuotaState {
   extraUsage?: ClaudeExtraUsage | null;
   dollarWindows?: ClaudeDollarWindow[];
   observedAt?: string | null;
-  /** Time this attempt completed, including failed attempts. */
-  refreshing?: boolean;
   stale?: boolean;
   planType?: string | null;
-  /** Identity of the credential/host that produced this state, when known. */
-  sourceAuthIndex?: string | null;
-  sourceConnectionRevision?: number | null;
-  sourceFileGeneration?: number | null;
-  sourceCredentialIdentity?: string | null;
   error?: string;
   errorStatus?: number;
 }

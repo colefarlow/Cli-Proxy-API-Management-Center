@@ -91,14 +91,9 @@ describe('generic plugin quota', () => {
           expect(resolveAuthFileQuotaType(candidate, type)).toBe(type);
           expect(resolveAuthFileQuotaType(candidate, 'plugin')).toBeNull();
         }
-        const cacheKey = getQuotaCacheKey(file);
-        if (type === 'claude') {
-          expect(cacheKey).toStartWith(`claude.json${String.fromCharCode(0)}7`);
-        } else {
-          expect(cacheKey).toBe(
-            type === 'devin' ? `${type}.json${String.fromCharCode(0)}7` : `${type}.json`
-          );
-        }
+        expect(getQuotaCacheKey(file)).toBe(
+          type === 'devin' ? `${type}.json${String.fromCharCode(0)}7` : `${type}.json`
+        );
         expect(classifyQuotaFiles([file]).map((entry) => entry.type)).toEqual([type]);
       }
     }

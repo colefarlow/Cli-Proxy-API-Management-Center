@@ -1,198 +1,172 @@
-import { codexQuota, record, type AccountQuota, type RecordValue } from './atelierData';
+import type { TFunction } from 'i18next';
+import type { AuthFileItem, ClaudeQuotaState, ClaudeUsagePayload } from '@/types';
+import type { AccountQuota, RecordValue } from './atelierData';
+import { quotaWindow, record } from './atelierData';
+import { normalizeClaudeUsageSnapshot } from '@/services/api/claudeUsage';
+import { buildClaudeQuotaWindows } from '@/features/quota/providers/claude/data';
+import { CLAUDE_REQUEST_HEADERS, CLAUDE_USAGE_URL } from '@/utils/quota';
 
-export interface QuotaPollTarget {
-  name: string;
-  provider: 'codex';
-  authIndex: string;
-  fileGeneration: number;
-  credentialIdentity: string;
+interface PinnedConnection {
+  post<T = unknown>(url: string, data?: unknown): Promise<T>;
 }
 
-export interface QuotaPollSuccess extends QuotaPollTarget {
-  payload: RecordValue;
-  observedAt: string;
+interface ReadContext {
+  connection: PinnedConnection;
+  current: () => boolean;
+  identityCurrent: () => boolean;
+  t: TFunction;
 }
 
-export interface QuotaPollResult {
-  successes: QuotaPollSuccess[];
-  failures: {
-    name: string;
-    authIndex: string;
-    provider: 'codex';
-    fileGeneration: number;
-    credentialIdentity: string;
-    statusCode?: number;
-    retryAtMs?: number;
-    checkedAt: string;
-  }[];
-  aborted: boolean;
-}
+export type AtelierClaudeRead =
+  | {
+      status: 'success';
+      identity: string;
+      file: AuthFileItem;
+      quota: AccountQuota;
+      card: ClaudeQuotaState;
+    }
+  | { status: 'error'; identity: string; file: AuthFileItem; error: unknown }
+  | { status: 'stale'; identity: string; file: AuthFileItem }
+  | { status: 'backoff'; identity: string; file: AuthFileItem };
 
-interface PollResponse {
-  statusCode: number;
-  body: unknown;
-  headers?: Record<string, string | string[] | undefined>;
-}
+const RESET_LIMIT_MS = 8.64e15;
 
-interface PollOptions {
-  spacingMs: number;
-  rateLimitBackoffMs: number;
-  sleep: (ms: number) => Promise<void>;
-  isCurrent?: () => boolean;
-  now?: () => number;
-}
-
-export const ATELIER_QUOTA_POLL_OPTIONS: PollOptions = {
-  spacingMs: 500,
-  rateLimitBackoffMs: 300000,
-  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+const safeReset = (value: unknown): unknown => {
+  if (value === null || value === undefined || value === '') return value;
+  const text = String(value).trim();
+  const numeric = Number(text);
+  const milliseconds = Number.isFinite(numeric) ? numeric * 1000 : Date.parse(text);
+  if (!Number.isFinite(milliseconds) || Math.abs(milliseconds) > RESET_LIMIT_MS) return null;
+  return value;
 };
 
-const retryAfterMs = (headers: PollResponse['headers'], now: number): number | undefined => {
-  const entry = Object.entries(headers ?? {}).find(([key]) => key.toLowerCase() === 'retry-after');
-  const raw = Array.isArray(entry?.[1]) ? entry[1][0] : entry?.[1];
-  if (typeof raw !== 'string' || !raw.trim()) return undefined;
-  const seconds = Number(raw);
-  if (Number.isFinite(seconds) && seconds >= 0) return now + seconds * 1000;
-  const instant = Date.parse(raw);
-  return Number.isFinite(instant) && instant > now ? instant : undefined;
-};
-
-export const readyQuotaPollTargets = (
-  targets: QuotaPollTarget[],
-  retryAtByTarget: Record<string, number>,
-  now = Date.now()
-): QuotaPollTarget[] =>
-  targets.filter((target) => (retryAtByTarget[quotaTargetKey(target)] ?? 0) <= now);
-
-export const quotaTargetKey = (target: {
-  provider: 'claude' | 'codex';
-  authIndex: string;
-  credentialIdentity: string;
-}): string => `${target.provider}\0${target.authIndex}\0${target.credentialIdentity}`;
-
-export async function pollAccountQuotas(
-  targets: QuotaPollTarget[],
-  request: (target: QuotaPollTarget) => Promise<PollResponse>,
-  options: PollOptions
-): Promise<QuotaPollResult> {
-  const successes: QuotaPollSuccess[] = [];
-  const failures: QuotaPollResult['failures'] = [];
-  const isCurrent = options.isCurrent ?? (() => true);
-
-  for (let index = 0; index < targets.length; index += 1) {
-    if (!isCurrent()) return { successes, failures, aborted: true };
-    if (index > 0 && options.spacingMs > 0) {
-      await options.sleep(options.spacingMs);
-      if (!isCurrent()) return { successes, failures, aborted: true };
+export const sanitizeClaudeUsageResets = (payload: RecordValue): ClaudeUsagePayload => {
+  const sanitized: RecordValue = { ...payload };
+  Object.entries(payload).forEach(([key, value]) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+    const window = value as RecordValue;
+    if ('resets_at' in window) {
+      sanitized[key] = { ...window, resets_at: safeReset(window.resets_at) };
     }
-
-    const target = targets[index];
-    if (!isCurrent()) return { successes, failures, aborted: true };
-    try {
-      const response = await request(target);
-      if (!isCurrent()) return { successes, failures, aborted: true };
-      const checkedAtMs = (options.now ?? Date.now)();
-      const checkedAt = new Date(checkedAtMs).toISOString();
-      if (response.statusCode === 200) {
-        const parsed =
-          typeof response.body === 'string' ? JSON.parse(response.body) : response.body;
-        const payload = record(parsed);
-        successes.push({
-          ...target,
-          payload,
-          observedAt: checkedAt,
-        });
-      } else if (response.statusCode === 429) {
-        const retryAt =
-          retryAfterMs(response.headers, checkedAtMs) ?? checkedAtMs + options.rateLimitBackoffMs;
-        failures.push({
-          ...target,
-          statusCode: response.statusCode,
-          retryAtMs: retryAt,
-          checkedAt,
-        });
-      } else {
-        failures.push({
-          ...target,
-          statusCode: response.statusCode,
-          checkedAt,
-        });
-      }
-    } catch {
-      failures.push({
-        ...target,
-        checkedAt: new Date((options.now ?? Date.now)()).toISOString(),
-      });
-    }
+  });
+  if (Array.isArray(payload.limits)) {
+    sanitized.limits = payload.limits.map((value) => {
+      const limit = record(value);
+      return 'resets_at' in limit ? { ...limit, resets_at: safeReset(limit.resets_at) } : value;
+    });
   }
+  return sanitized as ClaudeUsagePayload;
+};
 
-  return { successes, failures, aborted: false };
-}
+export const atelierClaudeIdentity = (file: AuthFileItem): string => {
+  const provider = String(file.provider ?? file.type ?? '')
+    .trim()
+    .toLowerCase();
+  const authIndex = typeof file.authIndex === 'string' ? file.authIndex : '';
+  const email = typeof file.email === 'string' ? file.email.trim().toLowerCase() : '';
+  const projectId = typeof file.projectId === 'string' ? file.projectId.trim() : '';
+  const version = `${String(file.modified ?? '')}:${String(file.size ?? '')}`;
+  return JSON.stringify([provider, file.name, authIndex, email, projectId, version]);
+};
 
-export function mergeQuotaPollResult(
-  previousQuota: Record<string, AccountQuota>,
-  targets: QuotaPollTarget[],
-  result: QuotaPollResult,
-  connectionRevision: number
-): Record<string, AccountQuota> {
-  const quotas: Record<string, AccountQuota> = {};
-  const targetByIdentity = new Map(targets.map((target) => [quotaTargetKey(target), target]));
+const retryAt = (header: unknown, now: number): number => {
+  const headers = record(header);
+  const entry = Object.entries(headers).find(([key]) => key.toLowerCase() === 'retry-after');
+  const raw = Array.isArray(entry?.[1]) ? entry?.[1][0] : entry?.[1];
+  if (raw !== undefined && raw !== null) {
+    const seconds = Number(raw);
+    const parsed = Number.isFinite(seconds) ? now + seconds * 1000 : Date.parse(String(raw));
+    if (Number.isFinite(parsed) && parsed > now) return parsed;
+  }
+  return now + 300_000;
+};
 
-  targets.forEach((target) => {
-    const key = quotaTargetKey(target);
-    const previous = previousQuota[key];
-    if (
-      previous?.provider === target.provider &&
-      previous.authIndex === target.authIndex &&
-      previous.connectionRevision === connectionRevision &&
-      previous.fileGeneration === target.fileGeneration &&
-      previous.credentialIdentity === target.credentialIdentity
-    ) {
-      quotas[key] = previous;
-    }
-  });
+export function createAtelierClaudeReader() {
+  const inFlight = new Map<string, Promise<AtelierClaudeRead>>();
+  const retryAtByIdentity = new Map<string, number>();
+  let tail = Promise.resolve();
 
-  result.successes.forEach((success) => {
-    const { provider, authIndex, payload, observedAt, fileGeneration, credentialIdentity } =
-      success;
-    const rate = record(payload.rate_limit);
-    quotas[quotaTargetKey(success)] = {
-      ...codexQuota(rate),
-      error: false,
-      provider,
-      authIndex,
-      connectionRevision,
-      fileGeneration,
-      credentialIdentity,
-      checkedAt: observedAt,
-      observedAt,
+  const read = (file: AuthFileItem, context: ReadContext): Promise<AtelierClaudeRead> => {
+    const identity = atelierClaudeIdentity(file);
+    const existing = inFlight.get(identity);
+    if (existing) return existing;
+
+    let resolve!: (value: AtelierClaudeRead) => void;
+    const result = new Promise<AtelierClaudeRead>((done) => {
+      resolve = done;
+    });
+    inFlight.set(identity, result);
+    const finish = (value: AtelierClaudeRead) => {
+      if (inFlight.get(identity) === result) inFlight.delete(identity);
+      resolve(value);
     };
-  });
-
-  result.failures.forEach((failure) => {
-    const target = targetByIdentity.get(quotaTargetKey(failure));
-    if (!target) return;
-    const key = quotaTargetKey(target);
-    quotas[key] = quotas[key]
-      ? {
-          ...quotas[key],
-          error: true,
-          checkedAt: failure.checkedAt,
+    const run = async () => {
+      if (!context.current() || !context.identityCurrent()) {
+        finish({ status: 'stale', identity, file });
+        return;
+      }
+      if ((retryAtByIdentity.get(identity) ?? 0) > Date.now()) {
+        finish({ status: 'backoff', identity, file });
+        return;
+      }
+      try {
+        const authIndex = typeof file.authIndex === 'string' ? file.authIndex : '';
+        if (!authIndex) throw new Error('missing auth index');
+        const response = await context.connection.post<RecordValue>('/requests/api-call', {
+          auth_index: authIndex,
+          method: 'GET',
+          url: CLAUDE_USAGE_URL,
+          header: { ...CLAUDE_REQUEST_HEADERS, Accept: 'application/json' },
+        });
+        if (!context.current() || !context.identityCurrent()) {
+          finish({ status: 'stale', identity, file });
+          return;
         }
-      : {
-          weekly: null,
-          short: null,
-          error: true,
-          provider: target.provider,
-          authIndex: target.authIndex,
-          connectionRevision,
-          fileGeneration: target.fileGeneration,
-          credentialIdentity: target.credentialIdentity,
-          checkedAt: failure.checkedAt,
-          observedAt: null,
-        };
-  });
+        const status = Number(response.status_code);
+        if (status === 429) {
+          retryAtByIdentity.set(identity, retryAt(response.header, Date.now()));
+          throw new Error('quota unavailable');
+        }
+        if (status < 200 || status >= 300) throw new Error('quota unavailable');
+        const raw = record(
+          typeof response.body === 'string' ? JSON.parse(response.body) : response.body
+        );
+        const payload = sanitizeClaudeUsageResets(raw);
+        const snapshot = normalizeClaudeUsageSnapshot(payload);
+        if (!snapshot) throw new Error('quota unavailable');
+        const observedAt = new Date().toISOString();
+        const dollarWindows = snapshot.dollarWindows;
+        const windows = buildClaudeQuotaWindows(payload, context.t).filter(
+          (window) =>
+            window.id !== 'cloud-session-credits' ||
+            !dollarWindows.some((balance) => balance.key === 'iguana_necktie')
+        );
+        retryAtByIdentity.delete(identity);
+        finish({
+          status: 'success',
+          identity,
+          file,
+          quota: {
+            weekly: quotaWindow(payload.seven_day),
+            short: quotaWindow(payload.five_hour),
+            error: false,
+          },
+          card: {
+            status: 'success',
+            windows,
+            extraUsage: snapshot.extraUsage,
+            dollarWindows,
+            observedAt,
+            stale: false,
+          },
+        });
+      } catch (error) {
+        finish({ status: 'error', identity, file, error });
+      }
+    };
+    tail = tail.then(run, run);
+    return result;
+  };
 
-  return quotas;
+  return { read };
 }

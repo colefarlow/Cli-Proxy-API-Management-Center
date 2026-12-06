@@ -72,7 +72,7 @@ describe('Atelier observations', () => {
     expect(quotaWindow({ utilization: 125 })).toEqual({ remaining: 0, resetsAt: null });
   });
 
-  test('an invalid numeric reset is retained as an unknown date instead of throwing', () => {
+  test('invalid numeric resets degrade to an unknown date', () => {
     expect(() => quotaWindow({ utilization: 20, reset_at: Number.MAX_VALUE })).not.toThrow();
     expect(quotaWindow({ utilization: 20, reset_at: Number.MAX_VALUE })).toEqual({
       remaining: 80,

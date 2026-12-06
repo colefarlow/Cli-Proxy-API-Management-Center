@@ -3,9 +3,8 @@
  */
 
 import { create } from 'zustand';
-import { getQuotaCacheFileName, getQuotaSourceIdentity } from '@/utils/quota/identity';
+import { getQuotaCacheFileName } from '@/utils/quota/identity';
 import type {
-  AuthFileItem,
   AntigravityQuotaState,
   ClaudeQuotaState,
   CodexQuotaState,
@@ -15,49 +14,6 @@ import type {
   PluginQuotaState,
   XaiQuotaState,
 } from '@/types';
-
-export interface QuotaCacheGeneration {
-  cacheGeneration: number;
-  fileGenerations: Record<string, number>;
-  name?: string;
-}
-
-export const stampClaudeQuotaState = (
-  state: ClaudeQuotaState,
-  file: Pick<AuthFileItem, 'name' | 'authIndex' | 'provider' | 'type' | 'email' | 'projectId'>,
-  generation: QuotaCacheGeneration,
-  connectionRevision: number,
-  sourceCredentialIdentity = getQuotaSourceIdentity(file)
-): ClaudeQuotaState => ({
-  ...state,
-  sourceAuthIndex: typeof file.authIndex === 'string' ? file.authIndex : '',
-  sourceConnectionRevision: connectionRevision,
-  sourceFileGeneration: generation.fileGenerations[file.name] ?? 0,
-  sourceCredentialIdentity,
-});
-
-export const isClaudeQuotaStateCurrent = (
-  state: ClaudeQuotaState | undefined,
-  file: Pick<AuthFileItem, 'name' | 'authIndex' | 'provider' | 'type' | 'email' | 'projectId'>,
-  generation: QuotaCacheGeneration,
-  connectionRevision: number
-): boolean => {
-  if (!state) return false;
-  if (
-    state.sourceAuthIndex === undefined &&
-    state.sourceConnectionRevision === undefined &&
-    state.sourceFileGeneration === undefined &&
-    state.sourceCredentialIdentity === undefined
-  ) {
-    return true;
-  }
-  return (
-    state.sourceAuthIndex === (typeof file.authIndex === 'string' ? file.authIndex : '') &&
-    state.sourceConnectionRevision === connectionRevision &&
-    state.sourceFileGeneration === (generation.fileGenerations[file.name] ?? 0) &&
-    state.sourceCredentialIdentity === getQuotaSourceIdentity(file)
-  );
-};
 
 type QuotaUpdater<T> = T | ((prev: T) => T);
 
@@ -106,7 +62,35 @@ export const useQuotaStore = create<QuotaStoreState>((set) => ({
       antigravityQuota: resolveUpdater(updater, state.antigravityQuota),
     })),
   setClaudeQuota: (updater) =>
-    set((state) => ({ claudeQuota: resolveUpdater(updater, state.claudeQuota) })),
+    set((state) => {
+      const next = resolveUpdater(updater, state.claudeQuota);
+      let retained = next;
+      for (const [key, quota] of Object.entries(next)) {
+        const previous = state.claudeQuota[key];
+        if (
+          previous &&
+          quota !== previous &&
+          (quota.status === 'loading' || quota.status === 'error') &&
+          !quota.observedAt &&
+          (previous.observedAt ||
+            previous.windows.length ||
+            previous.extraUsage ||
+            previous.dollarWindows?.length)
+        ) {
+          if (retained === next) retained = { ...next };
+          retained[key] = {
+            ...quota,
+            windows: previous.windows,
+            extraUsage: previous.extraUsage,
+            dollarWindows: previous.dollarWindows,
+            observedAt: previous.observedAt,
+            planType: previous.planType,
+            stale: quota.status === 'error' || previous.stale,
+          };
+        }
+      }
+      return { claudeQuota: retained };
+    }),
   setCodexQuota: (updater) =>
     set((state) => ({
       codexQuota: resolveUpdater(updater, state.codexQuota),
@@ -174,7 +158,7 @@ export const useQuotaStore = create<QuotaStoreState>((set) => ({
     }),
 }));
 
-export const captureQuotaCacheGeneration = (name?: string): QuotaCacheGeneration => {
+export const captureQuotaCacheGeneration = (name?: string) => {
   const { cacheGeneration, fileGenerations } = useQuotaStore.getState();
   return { cacheGeneration, fileGenerations, name };
 };

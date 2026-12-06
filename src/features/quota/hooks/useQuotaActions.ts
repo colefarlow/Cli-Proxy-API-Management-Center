@@ -14,8 +14,6 @@ import {
 import type { AuthFileItem } from '@/types';
 import { getStatusFromError } from '@/utils/quota';
 import { getQuotaCacheKey } from '@/utils/quota/identity';
-import { checkClaudeQuota } from '../claudeQuotaCoordinator';
-import { triggerHeaderRefresh } from '@/hooks/useHeaderRefresh';
 import { enrichQuotaInBackground } from '../quotaEnrichment';
 import { getQuotaMap, getQuotaSetter, type QuotaAdapter, type QuotaCardState } from '../providers';
 
@@ -33,20 +31,6 @@ export function useQuotaActions(disableControls: boolean) {
       if (disableControls || file.disabled) return;
       const cacheKey = getQuotaCacheKey(file);
       if (resettingQuotaName === cacheKey) return;
-      if (adapter.type === 'claude') {
-        const result = await checkClaudeQuota(file, t);
-        if (result.status === 'success') {
-          showNotification(t('auth_files.quota_refresh_success', { name: file.name }), 'success');
-        } else if (result.status === 'error') {
-          const message =
-            result.error instanceof Error ? result.error.message : t('common.unknown_error');
-          showNotification(
-            t('auth_files.quota_refresh_failed', { name: file.name, message }),
-            'error'
-          );
-        } else if (result.status === 'stale') void triggerHeaderRefresh();
-        return;
-      }
       if (getQuotaState(adapter, file)?.status === 'loading') return;
       const cacheGeneration = captureQuotaCacheGeneration(file.name);
       const setQuota = getQuotaSetter(adapter);

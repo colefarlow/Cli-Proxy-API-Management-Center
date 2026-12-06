@@ -218,32 +218,6 @@ describe('Claude quota usage reads', () => {
     });
   });
 
-  test('timestamps usage before a slow profile response completes', async () => {
-    let resolveProfile: ((value: ApiCallResult) => void) | undefined;
-    apiCallApi.request = async (request) => {
-      if (request.authIndex === 'slow-profile' && request.url === CLAUDE_PROFILE_URL) {
-        return new Promise<ApiCallResult>((resolve) => {
-          resolveProfile = resolve;
-        });
-      }
-      return request.url === CLAUDE_USAGE_URL
-        ? result(200, fixture)
-        : result(200, { account: { has_claude_max: true } });
-    };
-
-    const slow = CLAUDE_CONFIG.fetchQuota({ ...file, authIndex: 'slow-profile' }, translations.t);
-    while (!resolveProfile) await Promise.resolve();
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    const later = await CLAUDE_CONFIG.fetchQuota(
-      { ...file, name: 'later.json', authIndex: 'later' },
-      translations.t
-    );
-    resolveProfile(result(200, { account: { has_claude_max: true } }));
-    const earlierUsage = await slow;
-
-    expect(Date.parse(earlierUsage.observedAt)).toBeLessThan(Date.parse(later.observedAt));
-  });
-
   test('keeps dollar-balance recovery after the fixture plan windows have expired', async () => {
     apiCallApi.request = async (request) =>
       request.url === CLAUDE_USAGE_URL ? result(200, fixture) : result(200, null);
@@ -305,6 +279,74 @@ describe('Claude quota usage reads', () => {
     }
   });
 
+  test.each(['upstream', 'management'] as const)(
+    'retains frontend last-good values after a rejected %s read and replaces them on recovery',
+    async (failure) => {
+      let failing = false;
+      const post = spyOn(apiClient, 'post').mockImplementation(async (_path, request) => {
+        const usage = (request as { url: string }).url === CLAUDE_USAGE_URL;
+        if (usage && failing && failure === 'management') {
+          throw Object.assign(new Error('request failed'), { status: 502 });
+        }
+        return {
+          status_code: usage && failing ? 429 : 200,
+          header: {},
+          body: JSON.stringify(
+            !usage
+              ? { account: { has_claude_max: true } }
+              : failing
+                ? { error: { message: 'usage unavailable' } }
+                : fixture
+          ),
+        };
+      });
+      const store = useQuotaStore.getState();
+      const key = getQuotaCacheKey(file);
+      store.clearQuotaCache();
+      try {
+        const good = CLAUDE_CONFIG.buildSuccessState(
+          await CLAUDE_CONFIG.fetchQuota(file, translations.t)
+        );
+        store.setClaudeQuota({ [key]: good });
+        failing = true;
+        store.setClaudeQuota({ [key]: CLAUDE_CONFIG.buildLoadingState() });
+        expect(useQuotaStore.getState().claudeQuota[key].windows).toBe(good.windows);
+        let failureHandled = false;
+        try {
+          await CLAUDE_CONFIG.fetchQuota(file, translations.t);
+        } catch (error) {
+          failureHandled = true;
+          store.setClaudeQuota({
+            [key]: CLAUDE_CONFIG.buildErrorState(
+              (error as Error).message,
+              getStatusFromError(error)
+            ),
+          });
+        }
+        expect(failureHandled).toBe(true);
+        const retained = useQuotaStore.getState().claudeQuota[key];
+        expect(retained.status).toBe('error');
+        expect(retained.errorStatus).toBe(failure === 'management' ? 502 : 429);
+        expect(retained.stale).toBe(true);
+        expect(retained.observedAt).toBe(good.observedAt);
+        expect(retained.windows).toBe(good.windows);
+        expect(retained.extraUsage).toBe(good.extraUsage);
+        expect(retained.dollarWindows).toBe(good.dollarWindows);
+        failing = false;
+        const recovered = CLAUDE_CONFIG.buildSuccessState(
+          await CLAUDE_CONFIG.fetchQuota(file, translations.t)
+        );
+        store.setClaudeQuota({ [key]: recovered });
+        expect(useQuotaStore.getState().claudeQuota[key]).toBe(recovered);
+        expect(recovered).toMatchObject({ status: 'success', stale: false });
+        expect(recovered.error).toBeUndefined();
+      } finally {
+        post.mockRestore();
+        store.clearQuotaCache();
+      }
+    }
+  );
+
   test('stores raw API-call data once for cards, page counters, recovery sorting, and timeline', async () => {
     const post = spyOn(apiClient, 'post').mockImplementation(async (_path, request) => ({
       status_code: 200,
@@ -318,12 +360,11 @@ describe('Claude quota usage reads', () => {
     const store = useQuotaStore.getState();
     store.clearQuotaCache();
     try {
-      const cacheKey = getQuotaCacheKey(file);
-      expect(CLAUDE_CONFIG.storeSelector(useQuotaStore.getState())[cacheKey]).toBeUndefined();
+      expect(CLAUDE_CONFIG.storeSelector(useQuotaStore.getState())[file.name]).toBeUndefined();
       const data = await CLAUDE_CONFIG.fetchQuota(file, translations.t);
       const state = CLAUDE_CONFIG.buildSuccessState(data);
-      store.setClaudeQuota({ [cacheKey]: state });
-      const stored = CLAUDE_CONFIG.storeSelector(useQuotaStore.getState())[cacheKey];
+      store.setClaudeQuota({ [getQuotaCacheKey(file)]: state });
+      const stored = CLAUDE_CONFIG.storeSelector(useQuotaStore.getState())[file.name];
       expect(stored).toBe(state);
       expect(
         Object.values(useQuotaStore.getState().claudeQuota).filter(
@@ -344,7 +385,7 @@ describe('Claude quota usage reads', () => {
       ).toBe(Date.parse('2026-10-15T09:00:00Z'));
       expect(post).toHaveBeenCalledTimes(2);
       store.setClaudeQuota((previous) => previous);
-      expect(CLAUDE_CONFIG.storeSelector(useQuotaStore.getState())[cacheKey]).toBe(state);
+      expect(CLAUDE_CONFIG.storeSelector(useQuotaStore.getState())[file.name]).toBe(state);
     } finally {
       post.mockRestore();
       store.clearQuotaCache();
@@ -369,10 +410,10 @@ describe('Claude usage snapshot rendering and retention', () => {
     expect(source).toContain('{showRefreshQuotaAction && (');
     expect(source).toContain('<div className={styles.quotaCardActions}>');
     expect(source).toContain('onClick={() => void refreshQuotaForFile()}');
-    expect(source).toContain('disabled={!canRefreshQuota || quotaLoading}');
-    expect(source).toContain('loading={quotaLoading}');
+    expect(source).toContain("disabled={!canRefreshQuota || quotaStatus === 'loading'}");
+    expect(source).toContain("loading={quotaStatus === 'loading'}");
     expect(source).toContain("{t('auth_files.quota_refresh_single')}");
-    expect(source).toContain('if (quota?.refreshing || resettingQuota) return;');
+    expect(source).toContain("if (quota?.status === 'loading' || resettingQuota) return;");
     expect(source).toContain(
       'const canRefreshQuota = !disableControls && !file.disabled && !resettingQuota;'
     );
@@ -479,22 +520,40 @@ describe('Claude usage snapshot rendering and retention', () => {
     expect(markup).toContain('$94.96 remaining');
   });
 
+  test('keeps the last good data during loading and errors, then recovers', () => {
+    const store = useQuotaStore.getState();
+    store.setClaudeQuota({ [file.name]: quota });
+    store.setClaudeQuota({ [file.name]: CLAUDE_CONFIG.buildLoadingState() });
+    let retained = useQuotaStore.getState().claudeQuota[file.name];
+    expect(retained.status).toBe('loading');
+    expect(retained.extraUsage).toEqual(quota.extraUsage);
+    expect(retained.dollarWindows).toEqual(quota.dollarWindows);
+    store.setClaudeQuota({ [file.name]: CLAUDE_CONFIG.buildErrorState('network failed', 502) });
+    retained = useQuotaStore.getState().claudeQuota[file.name];
+    expect(retained.status).toBe('error');
+    expect(retained.stale).toBe(true);
+    expect(retained.observedAt).toBe(observedAt);
+    expect(retained.dollarWindows).toEqual(quota.dollarWindows);
+    const recovered = { ...quota, observedAt: '2026-10-10T01:00:00Z', stale: false };
+    store.setClaudeQuota({ [file.name]: recovered });
+    expect(useQuotaStore.getState().claudeQuota[file.name]).toEqual(recovered);
+  });
+
   test('does not retain balances across file replacement or session invalidation', () => {
     const store = useQuotaStore.getState();
-    const cacheKey = getQuotaCacheKey(file);
-    store.setClaudeQuota({ [cacheKey]: quota });
+    store.setClaudeQuota({ [file.name]: quota });
     const pending = captureQuotaCacheGeneration(file.name);
     store.clearQuotaCache([file.name]);
     expect(
-      commitIfQuotaCacheCurrent(pending, () => store.setClaudeQuota({ [cacheKey]: quota }))
+      commitIfQuotaCacheCurrent(pending, () => store.setClaudeQuota({ [file.name]: quota }))
     ).toBe(false);
-    store.setClaudeQuota({ [cacheKey]: CLAUDE_CONFIG.buildErrorState('new account read failed') });
-    expect(hasClaudeUsageData(useQuotaStore.getState().claudeQuota[cacheKey])).toBe(false);
-    store.setClaudeQuota({ [cacheKey]: quota });
+    store.setClaudeQuota({ [file.name]: CLAUDE_CONFIG.buildErrorState('new account read failed') });
+    expect(hasClaudeUsageData(useQuotaStore.getState().claudeQuota[file.name])).toBe(false);
+    store.setClaudeQuota({ [file.name]: quota });
     const previousSession = captureQuotaCacheGeneration(file.name);
     store.clearQuotaCache();
     expect(
-      commitIfQuotaCacheCurrent(previousSession, () => store.setClaudeQuota({ [cacheKey]: quota }))
+      commitIfQuotaCacheCurrent(previousSession, () => store.setClaudeQuota({ [file.name]: quota }))
     ).toBe(false);
     expect(useQuotaStore.getState().claudeQuota).toEqual({});
   });

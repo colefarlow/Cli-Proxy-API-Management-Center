@@ -11,7 +11,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { authFilesApi } from '@/services/api';
-import { apiClient } from '@/services/api/client';
 import { Button } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { IconSearch, IconX } from '@/components/ui/icons';
@@ -51,7 +50,6 @@ import type { QuotaProviderType } from './providers/types';
 import { useDevinQuotaAutoLoad } from './providers/devin/useDevinQuotaAutoLoad';
 import { useQuotaActions } from './hooks/useQuotaActions';
 import { useQuotaBatchLoader } from './hooks/useQuotaBatchLoader';
-import { beginClaudeFileListRead, registerClaudeQuotaFiles } from './claudeQuotaCoordinator';
 import { readQuotaUiState, writeQuotaUiState } from './uiState';
 import styles from './QuotaPage.module.scss';
 
@@ -91,7 +89,6 @@ export function QuotaPage() {
   const listRequestRef = useRef(0);
   const loadFiles = useCallback(async () => {
     const requestId = ++listRequestRef.current;
-    const fileListAttempt = beginClaudeFileListRead(apiClient.getConnectionRevision());
     if (connectionStatus !== 'connected') {
       setFiles([]);
       setFilesGeneration(null);
@@ -106,11 +103,6 @@ export function QuotaPage() {
     try {
       const data = await authFilesApi.list();
       if (!isCurrent()) return;
-      registerClaudeQuotaFiles(
-        data?.files || [],
-        apiClient.getConnectionRevision(),
-        fileListAttempt
-      );
       setFiles(data?.files || []);
       setFilesGeneration(sessionGeneration);
     } catch (err: unknown) {
@@ -228,12 +220,12 @@ export function QuotaPage() {
     let loaded = 0;
     let attention = 0;
     entries.forEach((entry) => {
-      const status = getQuota(entry)?.status;
+      const status = quotaByType[entry.type][getQuotaCacheKey(entry.file)]?.status;
       if (status === 'success') loaded += 1;
       else if (status === 'error') attention += 1;
     });
     return { loadedCount: loaded, attentionCount: attention };
-  }, [entries, getQuota]);
+  }, [entries, quotaByType]);
 
   // 剪枝：文件列表落定后，各 provider 缓存只保留仍存在的凭证
   useEffect(() => {

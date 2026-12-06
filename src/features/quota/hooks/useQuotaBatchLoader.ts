@@ -13,15 +13,12 @@ import { useTranslation } from 'react-i18next';
 import { captureQuotaCacheGeneration, commitIfQuotaCacheCurrent } from '@/stores';
 import { getStatusFromError } from '@/utils/quota';
 import { getQuotaCacheKey } from '@/utils/quota/identity';
-import type { AuthFileItem } from '@/types';
 import type { QuotaFileEntry } from '../logic';
 import { QUOTA_ADAPTERS, getQuotaSetter, type QuotaCardState } from '../providers';
 import { enrichQuotaInBackground } from '../quotaEnrichment';
 import type { QuotaProviderType } from '../providers/types';
-import { checkClaudeQuotaBatch } from '../claudeQuotaCoordinator';
 
 interface BatchFetchResult {
-  file: AuthFileItem;
   name: string;
   cacheKey: string;
   status: 'success' | 'error';
@@ -56,14 +53,6 @@ export function useQuotaBatchLoader() {
         await Promise.all(
           Array.from(groups.entries()).map(async ([type, entries]) => {
             const adapter = QUOTA_ADAPTERS[type];
-            if (type === 'claude') {
-              await checkClaudeQuotaBatch(
-                entries.map(({ file }) => file),
-                t,
-                { respectBackoff: false }
-              );
-              return;
-            }
             const setQuota = getQuotaSetter(adapter);
 
             commitIfQuotaCacheCurrent(cacheGeneration, () => {
@@ -81,11 +70,10 @@ export function useQuotaBatchLoader() {
                 const cacheKey = getQuotaCacheKey(file);
                 try {
                   const data = await adapter.fetchQuota(file, t);
-                  return { file, name: file.name, cacheKey, status: 'success', data };
+                  return { name: file.name, cacheKey, status: 'success', data };
                 } catch (err: unknown) {
                   const message = err instanceof Error ? err.message : t('common.unknown_error');
                   return {
-                    file,
                     name: file.name,
                     cacheKey,
                     status: 'error',
