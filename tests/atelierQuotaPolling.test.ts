@@ -8,12 +8,12 @@ import {
   type QuotaPollTarget,
 } from '@/features/atelier/quotaPolling';
 
-const claude = (name: string): QuotaPollTarget => ({
+const codex = (name: string): QuotaPollTarget => ({
   name,
-  provider: 'claude',
+  provider: 'codex',
   authIndex: `${name}-index`,
   fileGeneration: 0,
-  credentialIdentity: 'claude\0current@example.test\0',
+  credentialIdentity: 'codex\0current@example.test\0',
 });
 const ok = (utilization = 25) => ({
   statusCode: 200,
@@ -29,7 +29,7 @@ describe('Atelier account quota polling', () => {
     let active = 0;
     let maxActive = 0;
     const result = await pollAccountQuotas(
-      [claude('one.json'), claude('two.json'), claude('three.json')],
+      [codex('one.json'), codex('two.json'), codex('three.json')],
       async () => {
         active += 1;
         maxActive = Math.max(maxActive, active);
@@ -52,7 +52,7 @@ describe('Atelier account quota polling', () => {
   test('timestamps each successful response when that account returns', async () => {
     const times = [Date.parse('2026-12-05T00:00:01Z'), Date.parse('2026-12-05T00:00:09Z')];
     const result = await pollAccountQuotas(
-      [claude('first.json'), claude('second.json')],
+      [codex('first.json'), codex('second.json')],
       async () => ok(),
       {
         spacingMs: 0,
@@ -70,7 +70,7 @@ describe('Atelier account quota polling', () => {
   test('backs off a 429 until a later poll without retrying in the same cycle', async () => {
     let calls = 0;
     const result = await pollAccountQuotas(
-      [claude('limited.json')],
+      [codex('limited.json')],
       async () => {
         calls += 1;
         return { statusCode: 429, body: {} };
@@ -95,7 +95,7 @@ describe('Atelier account quota polling', () => {
   test('honors Retry-After across later scheduled polls without an in-cycle retry storm', async () => {
     let calls = 0;
     const result = await pollAccountQuotas(
-      [claude('limited.json')],
+      [codex('limited.json')],
       async () => {
         calls += 1;
         return { statusCode: 429, body: {}, headers: { 'Retry-After': ['600'] } };
@@ -117,22 +117,22 @@ describe('Atelier account quota polling', () => {
     ]);
     expect(
       readyQuotaPollTargets(
-        [claude('limited.json')],
-        { [quotaTargetKey(claude('limited.json'))]: Date.parse('2026-12-05T00:10:00Z') },
+        [codex('limited.json')],
+        { [quotaTargetKey(codex('limited.json'))]: Date.parse('2026-12-05T00:10:00Z') },
         Date.parse('2026-12-05T00:05:00Z')
       )
     ).toEqual([]);
     expect(
       readyQuotaPollTargets(
-        [claude('limited.json')],
-        { [quotaTargetKey(claude('limited.json'))]: Date.parse('2026-12-05T00:10:00Z') },
+        [codex('limited.json')],
+        { [quotaTargetKey(codex('limited.json'))]: Date.parse('2026-12-05T00:10:00Z') },
         Date.parse('2026-12-05T00:10:00Z')
       )
-    ).toEqual([claude('limited.json')]);
+    ).toEqual([codex('limited.json')]);
   });
 
   test('keeps an identity-bound first 429 visible while Retry-After skips the next poll', () => {
-    const target = claude('first-failure.json');
+    const target = codex('first-failure.json');
     const first = mergeQuotaPollResult(
       {},
       [target],
@@ -168,25 +168,11 @@ describe('Atelier account quota polling', () => {
     expect(skipped[key]).toEqual(first[key]);
   });
 
-  test('treats malformed successful Claude bodies as failures', async () => {
-    for (const body of [null, {}]) {
-      const result = await pollAccountQuotas(
-        [claude('malformed.json')],
-        async () => ({ statusCode: 200, body }),
-        { spacingMs: 0, rateLimitBackoffMs: 300000, sleep: async () => {} }
-      );
-      expect(result.successes).toEqual([]);
-      expect(result.failures).toEqual([
-        expect.objectContaining({ name: 'malformed.json', statusCode: 200 }),
-      ]);
-    }
-  });
-
   test('stops at a host boundary before starting another account read', async () => {
     let current = true;
     let calls = 0;
     const result = await pollAccountQuotas(
-      [claude('old-host.json'), claude('never-read.json')],
+      [codex('old-host.json'), codex('never-read.json')],
       async () => {
         calls += 1;
         current = false;
@@ -205,14 +191,14 @@ describe('Atelier account quota polling', () => {
   });
 
   test('retains last-good values on transient failures and prunes removed accounts', () => {
-    const kept = claude('kept.json');
-    const removed = claude('removed.json');
+    const kept = codex('kept.json');
+    const removed = codex('removed.json');
     const previousQuota = {
       [quotaTargetKey(kept)]: {
         weekly: { remaining: 80, resetsAt: '2026-12-12T00:00:00Z' },
         short: { remaining: 70, resetsAt: '2026-12-06T00:00:00Z' },
         error: false,
-        provider: 'claude' as const,
+        provider: 'codex' as const,
         authIndex: kept.authIndex,
         connectionRevision: 7,
         fileGeneration: 0,
@@ -224,7 +210,7 @@ describe('Atelier account quota polling', () => {
         weekly: { remaining: 10, resetsAt: null },
         short: null,
         error: false,
-        provider: 'claude' as const,
+        provider: 'codex' as const,
         authIndex: removed.authIndex,
         connectionRevision: 7,
         fileGeneration: 0,
@@ -233,7 +219,7 @@ describe('Atelier account quota polling', () => {
         observedAt: '2026-12-05T00:00:00Z',
       },
     };
-    const added = claude('new.json');
+    const added = codex('new.json');
 
     const merged = mergeQuotaPollResult(
       previousQuota,
@@ -283,11 +269,10 @@ describe('Atelier account quota polling', () => {
     expect(snapshot).toContain('auth_index: target.authIndex');
     expect(app).toContain('const snapshot = useAtelierSnapshot()');
     expect(app).toContain('<MainLayout snapshot={snapshot} />');
-    expect(quotaPage).toContain('isClaudeQuotaStateCurrent');
+    expect(quotaPage).not.toContain('isClaudeQuotaStateCurrent');
     expect(quotaPage).toContain('const status = getQuota(entry)?.status');
-    expect(batchLoader).toContain('const checkedAt = new Date().toISOString()');
-    expect(batchLoader).toContain('const checkedSequence = nextQuotaObservationSequence()');
-    expect(batchLoader).toContain('result.checkedAt');
-    expect(batchLoader).toContain('result.checkedSequence');
+    expect(snapshot).toContain('checkClaudeQuotaBatch(claudeFiles');
+    expect(snapshot).not.toContain('https://api.anthropic.com/api/oauth/usage');
+    expect(batchLoader).toContain('checkClaudeQuotaBatch(');
   });
 });

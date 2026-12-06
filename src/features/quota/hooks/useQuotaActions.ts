@@ -14,16 +14,10 @@ import {
 import type { AuthFileItem } from '@/types';
 import { getStatusFromError } from '@/utils/quota';
 import { getQuotaCacheKey } from '@/utils/quota/identity';
-import { apiClient } from '@/services/api/client';
-import { nextQuotaObservationSequence } from '@/utils/quota/observationSequence';
+import { checkClaudeQuota } from '../claudeQuotaCoordinator';
+import { triggerHeaderRefresh } from '@/hooks/useHeaderRefresh';
 import { enrichQuotaInBackground } from '../quotaEnrichment';
-import {
-  getQuotaMap,
-  getQuotaSetter,
-  stampQuotaCardState,
-  type QuotaAdapter,
-  type QuotaCardState,
-} from '../providers';
+import { getQuotaMap, getQuotaSetter, type QuotaAdapter, type QuotaCardState } from '../providers';
 
 const getQuotaState = (adapter: QuotaAdapter, file: AuthFileItem): QuotaCardState | undefined =>
   getQuotaMap(adapter)[getQuotaCacheKey(file)];
@@ -39,32 +33,33 @@ export function useQuotaActions(disableControls: boolean) {
       if (disableControls || file.disabled) return;
       const cacheKey = getQuotaCacheKey(file);
       if (resettingQuotaName === cacheKey) return;
+      if (adapter.type === 'claude') {
+        const result = await checkClaudeQuota(file, t);
+        if (result.status === 'success') {
+          showNotification(t('auth_files.quota_refresh_success', { name: file.name }), 'success');
+        } else if (result.status === 'error') {
+          const message =
+            result.error instanceof Error ? result.error.message : t('common.unknown_error');
+          showNotification(
+            t('auth_files.quota_refresh_failed', { name: file.name, message }),
+            'error'
+          );
+        } else if (result.status === 'stale') void triggerHeaderRefresh();
+        return;
+      }
       if (getQuotaState(adapter, file)?.status === 'loading') return;
       const cacheGeneration = captureQuotaCacheGeneration(file.name);
-      const connectionRevision = apiClient.getConnectionRevision();
       const setQuota = getQuotaSetter(adapter);
 
       setQuota((prev) => ({
         ...prev,
-        [cacheKey]: stampQuotaCardState(
-          adapter,
-          adapter.buildLoadingState(),
-          file,
-          cacheGeneration,
-          connectionRevision
-        ),
+        [cacheKey]: adapter.buildLoadingState(),
       }));
 
       try {
         const data = await adapter.fetchQuota(file, t);
         commitIfQuotaCacheCurrent(cacheGeneration, () => {
-          const successState = stampQuotaCardState(
-            adapter,
-            adapter.buildSuccessState(data),
-            file,
-            cacheGeneration,
-            connectionRevision
-          );
+          const successState = adapter.buildSuccessState(data);
           setQuota((prev) => ({
             ...prev,
             [cacheKey]: successState,
@@ -75,20 +70,10 @@ export function useQuotaActions(disableControls: boolean) {
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : t('common.unknown_error');
         const status = getStatusFromError(err);
-        const checkedAt = new Date().toISOString();
-        const checkedSequence = nextQuotaObservationSequence();
         commitIfQuotaCacheCurrent(cacheGeneration, () => {
           setQuota((prev) => ({
             ...prev,
-            [cacheKey]: stampQuotaCardState(
-              adapter,
-              adapter.buildErrorState(message, status),
-              file,
-              cacheGeneration,
-              connectionRevision,
-              checkedAt,
-              checkedSequence
-            ),
+            [cacheKey]: adapter.buildErrorState(message, status),
           }));
           showNotification(
             t('auth_files.quota_refresh_failed', { name: file.name, message }),

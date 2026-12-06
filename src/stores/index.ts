@@ -13,7 +13,6 @@ export {
   captureQuotaCacheGeneration,
   commitIfQuotaCacheCurrent,
   isClaudeQuotaStateCurrent,
-  mergeClaudeQuotaState,
   stampClaudeQuotaState,
   useQuotaStore,
   type QuotaCacheGeneration,

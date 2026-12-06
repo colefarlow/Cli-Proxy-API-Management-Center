@@ -20,14 +20,8 @@ import { Skeleton } from '@/components/ui/Skeleton';
 import { useHeaderRefresh } from '@/hooks/useHeaderRefresh';
 import { useNow } from '@/hooks/useNow';
 import { useRevealGroup } from '@/hooks/motion';
-import {
-  captureQuotaCacheGeneration,
-  isClaudeQuotaStateCurrent,
-  useAuthStore,
-  useQuotaStore,
-  useThemeStore,
-} from '@/stores';
-import type { AuthFileItem, ClaudeQuotaState, ResolvedTheme } from '@/types';
+import { useAuthStore, useQuotaStore, useThemeStore } from '@/stores';
+import type { AuthFileItem, ResolvedTheme } from '@/types';
 import { getQuotaCacheKey } from '@/utils/quota/identity';
 import { ProviderTabs } from '@/features/authFiles/components/ProviderTabs';
 import { QuotaHeader } from './components/QuotaHeader';
@@ -57,6 +51,7 @@ import type { QuotaProviderType } from './providers/types';
 import { useDevinQuotaAutoLoad } from './providers/devin/useDevinQuotaAutoLoad';
 import { useQuotaActions } from './hooks/useQuotaActions';
 import { useQuotaBatchLoader } from './hooks/useQuotaBatchLoader';
+import { beginClaudeFileListRead, registerClaudeQuotaFiles } from './claudeQuotaCoordinator';
 import { readQuotaUiState, writeQuotaUiState } from './uiState';
 import styles from './QuotaPage.module.scss';
 
@@ -96,6 +91,7 @@ export function QuotaPage() {
   const listRequestRef = useRef(0);
   const loadFiles = useCallback(async () => {
     const requestId = ++listRequestRef.current;
+    const fileListAttempt = beginClaudeFileListRead(apiClient.getConnectionRevision());
     if (connectionStatus !== 'connected') {
       setFiles([]);
       setFilesGeneration(null);
@@ -110,6 +106,11 @@ export function QuotaPage() {
     try {
       const data = await authFilesApi.list();
       if (!isCurrent()) return;
+      registerClaudeQuotaFiles(
+        data?.files || [],
+        apiClient.getConnectionRevision(),
+        fileListAttempt
+      );
       setFiles(data?.files || []);
       setFilesGeneration(sessionGeneration);
     } catch (err: unknown) {
@@ -167,18 +168,8 @@ export function QuotaPage() {
   );
 
   const getQuota = useCallback(
-    (entry: QuotaFileEntry): QuotaCardState | undefined => {
-      const quota = quotaByType[entry.type][getQuotaCacheKey(entry.file)];
-      if (entry.type !== 'claude') return quota;
-      return isClaudeQuotaStateCurrent(
-        quota as ClaudeQuotaState | undefined,
-        entry.file,
-        captureQuotaCacheGeneration(entry.file.name),
-        apiClient.getConnectionRevision()
-      )
-        ? quota
-        : undefined;
-    },
+    (entry: QuotaFileEntry): QuotaCardState | undefined =>
+      quotaByType[entry.type][getQuotaCacheKey(entry.file)],
     [quotaByType]
   );
 

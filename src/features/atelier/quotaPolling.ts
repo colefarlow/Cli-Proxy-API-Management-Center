@@ -1,16 +1,8 @@
-import {
-  codexQuota,
-  quotaWindow,
-  record,
-  type AccountQuota,
-  type RecordValue,
-} from './atelierData';
-import { normalizeClaudeUsageSnapshot } from '@/services/api/claudeUsage';
-import { nextQuotaObservationSequence } from '@/utils/quota/observationSequence';
+import { codexQuota, record, type AccountQuota, type RecordValue } from './atelierData';
 
 export interface QuotaPollTarget {
   name: string;
-  provider: 'claude' | 'codex';
+  provider: 'codex';
   authIndex: string;
   fileGeneration: number;
   credentialIdentity: string;
@@ -19,7 +11,6 @@ export interface QuotaPollTarget {
 export interface QuotaPollSuccess extends QuotaPollTarget {
   payload: RecordValue;
   observedAt: string;
-  observedSequence: number;
 }
 
 export interface QuotaPollResult {
@@ -27,13 +18,12 @@ export interface QuotaPollResult {
   failures: {
     name: string;
     authIndex: string;
-    provider: 'claude' | 'codex';
+    provider: 'codex';
     fileGeneration: number;
     credentialIdentity: string;
     statusCode?: number;
     retryAtMs?: number;
     checkedAt: string;
-    checkedSequence: number;
   }[];
   aborted: boolean;
 }
@@ -75,9 +65,11 @@ export const readyQuotaPollTargets = (
 ): QuotaPollTarget[] =>
   targets.filter((target) => (retryAtByTarget[quotaTargetKey(target)] ?? 0) <= now);
 
-export const quotaTargetKey = (
-  target: Pick<QuotaPollTarget, 'provider' | 'authIndex' | 'credentialIdentity'>
-): string => `${target.provider}\0${target.authIndex}\0${target.credentialIdentity}`;
+export const quotaTargetKey = (target: {
+  provider: 'claude' | 'codex';
+  authIndex: string;
+  credentialIdentity: string;
+}): string => `${target.provider}\0${target.authIndex}\0${target.credentialIdentity}`;
 
 export async function pollAccountQuotas(
   targets: QuotaPollTarget[],
@@ -102,26 +94,15 @@ export async function pollAccountQuotas(
       if (!isCurrent()) return { successes, failures, aborted: true };
       const checkedAtMs = (options.now ?? Date.now)();
       const checkedAt = new Date(checkedAtMs).toISOString();
-      const checkedSequence = nextQuotaObservationSequence();
       if (response.statusCode === 200) {
         const parsed =
           typeof response.body === 'string' ? JSON.parse(response.body) : response.body;
         const payload = record(parsed);
-        if (target.provider === 'claude' && !normalizeClaudeUsageSnapshot(payload)) {
-          failures.push({
-            ...target,
-            statusCode: response.statusCode,
-            checkedAt,
-            checkedSequence,
-          });
-        } else {
-          successes.push({
-            ...target,
-            payload,
-            observedAt: checkedAt,
-            observedSequence: checkedSequence,
-          });
-        }
+        successes.push({
+          ...target,
+          payload,
+          observedAt: checkedAt,
+        });
       } else if (response.statusCode === 429) {
         const retryAt =
           retryAfterMs(response.headers, checkedAtMs) ?? checkedAtMs + options.rateLimitBackoffMs;
@@ -130,21 +111,18 @@ export async function pollAccountQuotas(
           statusCode: response.statusCode,
           retryAtMs: retryAt,
           checkedAt,
-          checkedSequence,
         });
       } else {
         failures.push({
           ...target,
           statusCode: response.statusCode,
           checkedAt,
-          checkedSequence,
         });
       }
     } catch {
       failures.push({
         ...target,
         checkedAt: new Date((options.now ?? Date.now)()).toISOString(),
-        checkedSequence: nextQuotaObservationSequence(),
       });
     }
   }
@@ -176,20 +154,11 @@ export function mergeQuotaPollResult(
   });
 
   result.successes.forEach((success) => {
-    const {
-      provider,
-      authIndex,
-      payload,
-      observedAt,
-      observedSequence,
-      fileGeneration,
-      credentialIdentity,
-    } = success;
+    const { provider, authIndex, payload, observedAt, fileGeneration, credentialIdentity } =
+      success;
     const rate = record(payload.rate_limit);
     quotas[quotaTargetKey(success)] = {
-      ...(provider === 'claude'
-        ? { weekly: quotaWindow(payload.seven_day), short: quotaWindow(payload.five_hour) }
-        : codexQuota(rate)),
+      ...codexQuota(rate),
       error: false,
       provider,
       authIndex,
@@ -197,9 +166,7 @@ export function mergeQuotaPollResult(
       fileGeneration,
       credentialIdentity,
       checkedAt: observedAt,
-      checkedSequence: observedSequence,
       observedAt,
-      observedSequence,
     };
   });
 
@@ -212,7 +179,6 @@ export function mergeQuotaPollResult(
           ...quotas[key],
           error: true,
           checkedAt: failure.checkedAt,
-          checkedSequence: failure.checkedSequence,
         }
       : {
           weekly: null,
@@ -224,9 +190,7 @@ export function mergeQuotaPollResult(
           fileGeneration: target.fileGeneration,
           credentialIdentity: target.credentialIdentity,
           checkedAt: failure.checkedAt,
-          checkedSequence: failure.checkedSequence,
           observedAt: null,
-          observedSequence: null,
         };
   });
 

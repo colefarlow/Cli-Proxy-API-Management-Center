@@ -1,6 +1,6 @@
 import type { AuthFileItem } from '@/types';
 import { normalizeRecentRequestAuthIndex } from '@/utils/recentRequests';
-import { isDevinFile, isPluginQuotaFile } from './validators';
+import { isClaudeFile, isDevinFile, isPluginQuotaFile } from './validators';
 
 const QUOTA_IDENTITY_SEPARATOR = '\0';
 
@@ -9,6 +9,10 @@ const QUOTA_IDENTITY_SEPARATOR = '\0';
  * from one physical file, distinguished by auth_index.
  */
 export function getQuotaCacheKey(file: AuthFileItem): string {
+  if (isClaudeFile(file)) {
+    const authIndex = normalizeRecentRequestAuthIndex(file.authIndex);
+    return `${file.name}${QUOTA_IDENTITY_SEPARATOR}${authIndex ?? ''}${QUOTA_IDENTITY_SEPARATOR}${getQuotaSourceIdentity(file)}`;
+  }
   if (!isDevinFile(file) && !isPluginQuotaFile(file)) return file.name;
   const authIndex = normalizeRecentRequestAuthIndex(file.authIndex);
   return `${file.name}${QUOTA_IDENTITY_SEPARATOR}${authIndex ?? ''}`;
@@ -21,7 +25,8 @@ export function getQuotaSourceIdentity(file: AuthFileItem): string {
     .toLowerCase();
   const email = typeof file.email === 'string' ? file.email.trim().toLowerCase() : '';
   const projectId = typeof file.projectId === 'string' ? file.projectId.trim() : '';
-  return `${provider}${QUOTA_IDENTITY_SEPARATOR}${email}${QUOTA_IDENTITY_SEPARATOR}${projectId}`;
+  const fileVersion = `${String(file.modified ?? '')}:${String(file.size ?? '')}`;
+  return `${provider}${QUOTA_IDENTITY_SEPARATOR}${email}${QUOTA_IDENTITY_SEPARATOR}${projectId}${QUOTA_IDENTITY_SEPARATOR}${fileVersion}`;
 }
 
 /** Disambiguate same-name cards without ever falling back to account (a secret). */

@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { apiClient, authFilesApi } from '@/services/api';
+import {
+  beginClaudeFileListRead,
+  registerClaudeQuotaFiles,
+} from '@/features/quota/claudeQuotaCoordinator';
 import type { AuthFileRefreshResult } from '@/services/api/authFiles';
 import { getAuthFileRefreshKey } from '@/features/authFiles/manualRefresh';
 import { notifyAuthFilesChanged } from '@/features/authFiles/authFilesEvents';
@@ -210,6 +214,7 @@ export function useAuthFilesData(options?: UseAuthFilesDataOptions): UseAuthFile
       const background = options?.background === true;
       const requestId = ++loadRequestIdRef.current;
       const connectionRevision = apiClient.getConnectionRevision();
+      const fileListAttempt = beginClaudeFileListRead(connectionRevision);
       const isCurrentRequest = () =>
         requestId === loadRequestIdRef.current &&
         connectionRevision === apiClient.getConnectionRevision();
@@ -224,6 +229,7 @@ export function useAuthFilesData(options?: UseAuthFilesDataOptions): UseAuthFile
       try {
         const data = await authFilesApi.list();
         if (!isCurrentRequest()) return; // 已被更新的请求/连接/变更取代
+        registerClaudeQuotaFiles(data?.files || [], connectionRevision, fileListAttempt);
         setFiles(data?.files || []);
         setError('');
       } catch (err: unknown) {

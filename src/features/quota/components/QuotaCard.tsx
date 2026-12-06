@@ -77,7 +77,7 @@ export function QuotaCard(props: QuotaCardProps) {
       : ({ '--card-delay': `${mountEntranceDelayMs}ms` } as CSSProperties);
 
   const status = quota?.status ?? 'idle';
-  const loading = status === 'loading';
+  const loading = status === 'loading' || quota?.refreshing === true;
 
   // Loading/error states drop the plan, so the last known tier is kept: a
   // refresh must not flash the suite back to a standard card.
@@ -92,7 +92,7 @@ export function QuotaCard(props: QuotaCardProps) {
     file,
     entry.type === 'claude' && status !== 'idle',
     !canRefresh || loading || resetting,
-    quota,
+    (quota as ClaudeQuotaState | undefined)?.sourceCredentialIdentity,
     onRefresh
   );
   const providerType =
@@ -166,17 +166,7 @@ export function QuotaCard(props: QuotaCardProps) {
       </header>
 
       <div className={styles.body}>
-        {status === 'idle' ? (
-          <button
-            type="button"
-            className={styles.idleBody}
-            onClick={onRefresh}
-            disabled={!canRefresh}
-          >
-            <IconRefreshCw size={15} aria-hidden="true" className={styles.idleGlyph} />
-            <span className={styles.idleHint}>{t(`${adapter.i18nPrefix}.idle`)}</span>
-          </button>
-        ) : loading && !retainedClaudeUsage ? (
+        {loading && !retainedClaudeUsage ? (
           <div className={styles.skeleton} aria-busy="true">
             <span className={styles.srOnly}>{t(`${adapter.i18nPrefix}.loading`)}</span>
             {[0, 1].map((row) => (
@@ -186,6 +176,16 @@ export function QuotaCard(props: QuotaCardProps) {
               </div>
             ))}
           </div>
+        ) : status === 'idle' ? (
+          <button
+            type="button"
+            className={styles.idleBody}
+            onClick={onRefresh}
+            disabled={!canRefresh}
+          >
+            <IconRefreshCw size={15} aria-hidden="true" className={styles.idleGlyph} />
+            <span className={styles.idleHint}>{t(`${adapter.i18nPrefix}.idle`)}</span>
+          </button>
         ) : status === 'error' ? (
           <div className={styles.errorStrip} role="alert">
             {t(`${adapter.i18nPrefix}.load_failed`, { message: errorMessage })}

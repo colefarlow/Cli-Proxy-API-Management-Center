@@ -13,18 +13,12 @@ import { useTranslation } from 'react-i18next';
 import { captureQuotaCacheGeneration, commitIfQuotaCacheCurrent } from '@/stores';
 import { getStatusFromError } from '@/utils/quota';
 import { getQuotaCacheKey } from '@/utils/quota/identity';
-import { apiClient } from '@/services/api/client';
-import { nextQuotaObservationSequence } from '@/utils/quota/observationSequence';
 import type { AuthFileItem } from '@/types';
 import type { QuotaFileEntry } from '../logic';
-import {
-  QUOTA_ADAPTERS,
-  getQuotaSetter,
-  stampQuotaCardState,
-  type QuotaCardState,
-} from '../providers';
+import { QUOTA_ADAPTERS, getQuotaSetter, type QuotaCardState } from '../providers';
 import { enrichQuotaInBackground } from '../quotaEnrichment';
 import type { QuotaProviderType } from '../providers/types';
+import { checkClaudeQuotaBatch } from '../claudeQuotaCoordinator';
 
 interface BatchFetchResult {
   file: AuthFileItem;
@@ -34,8 +28,6 @@ interface BatchFetchResult {
   data?: unknown;
   error?: string;
   errorStatus?: number;
-  checkedAt?: string;
-  checkedSequence?: number;
 }
 
 export function useQuotaBatchLoader() {
@@ -51,7 +43,6 @@ export function useQuotaBatchLoader() {
       loadingRef.current = true;
       const requestId = ++requestIdRef.current;
       const cacheGeneration = captureQuotaCacheGeneration();
-      const connectionRevision = apiClient.getConnectionRevision();
       setBatchLoading(true);
 
       try {
@@ -65,19 +56,21 @@ export function useQuotaBatchLoader() {
         await Promise.all(
           Array.from(groups.entries()).map(async ([type, entries]) => {
             const adapter = QUOTA_ADAPTERS[type];
+            if (type === 'claude') {
+              await checkClaudeQuotaBatch(
+                entries.map(({ file }) => file),
+                t,
+                { respectBackoff: false }
+              );
+              return;
+            }
             const setQuota = getQuotaSetter(adapter);
 
             commitIfQuotaCacheCurrent(cacheGeneration, () => {
               setQuota((prev) => {
                 const nextState = { ...prev };
                 entries.forEach(({ file }) => {
-                  nextState[getQuotaCacheKey(file)] = stampQuotaCardState(
-                    adapter,
-                    adapter.buildLoadingState(),
-                    file,
-                    cacheGeneration,
-                    connectionRevision
-                  );
+                  nextState[getQuotaCacheKey(file)] = adapter.buildLoadingState();
                 });
                 return nextState;
               });
@@ -91,8 +84,6 @@ export function useQuotaBatchLoader() {
                   return { file, name: file.name, cacheKey, status: 'success', data };
                 } catch (err: unknown) {
                   const message = err instanceof Error ? err.message : t('common.unknown_error');
-                  const checkedAt = new Date().toISOString();
-                  const checkedSequence = nextQuotaObservationSequence();
                   return {
                     file,
                     name: file.name,
@@ -100,8 +91,6 @@ export function useQuotaBatchLoader() {
                     status: 'error',
                     error: message,
                     errorStatus: getStatusFromError(err),
-                    checkedAt,
-                    checkedSequence,
                   };
                 }
               })
@@ -118,24 +107,10 @@ export function useQuotaBatchLoader() {
                   () => {
                     nextState[result.cacheKey] =
                       result.status === 'success'
-                        ? stampQuotaCardState(
-                            adapter,
-                            adapter.buildSuccessState(result.data),
-                            result.file,
-                            cacheGeneration,
-                            connectionRevision
-                          )
-                        : stampQuotaCardState(
-                            adapter,
-                            adapter.buildErrorState(
-                              result.error || t('common.unknown_error'),
-                              result.errorStatus
-                            ),
-                            result.file,
-                            cacheGeneration,
-                            connectionRevision,
-                            result.checkedAt,
-                            result.checkedSequence
+                        ? adapter.buildSuccessState(result.data)
+                        : adapter.buildErrorState(
+                            result.error || t('common.unknown_error'),
+                            result.errorStatus
                           );
                     committedStates.set(result.cacheKey, nextState[result.cacheKey]);
                   },

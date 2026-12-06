@@ -22,119 +22,6 @@ export interface QuotaCacheGeneration {
   name?: string;
 }
 
-const instant = (value?: string | null): number => {
-  const parsed = Date.parse(value ?? '');
-  return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
-};
-
-const compareQuotaOrder = (
-  leftSequence: number | null | undefined,
-  leftTime: string | null | undefined,
-  rightSequence: number | null | undefined,
-  rightTime: string | null | undefined
-): number => {
-  if (typeof leftSequence === 'number' && typeof rightSequence === 'number') {
-    return leftSequence - rightSequence;
-  }
-  return instant(leftTime) - instant(rightTime);
-};
-
-const sameClaudeSource = (left: ClaudeQuotaState, right: ClaudeQuotaState): boolean =>
-  left.sourceAuthIndex === right.sourceAuthIndex &&
-  left.sourceConnectionRevision === right.sourceConnectionRevision &&
-  left.sourceFileGeneration === right.sourceFileGeneration &&
-  left.sourceCredentialIdentity === right.sourceCredentialIdentity;
-
-const withPlan = (state: ClaudeQuotaState, candidate: ClaudeQuotaState): ClaudeQuotaState =>
-  state.planType || !candidate.planType ? state : { ...state, planType: candidate.planType };
-
-export const mergeClaudeQuotaState = (
-  previous: ClaudeQuotaState | undefined,
-  incoming: ClaudeQuotaState
-): ClaudeQuotaState => {
-  if (previous === incoming) return previous;
-  if (!previous || !sameClaudeSource(previous, incoming)) return incoming;
-
-  if (incoming.status === 'loading') {
-    return {
-      ...incoming,
-      windows: previous.windows,
-      extraUsage: previous.extraUsage,
-      dollarWindows: previous.dollarWindows,
-      observedAt: previous.observedAt,
-      observedSequence: previous.observedSequence,
-      checkedAt: previous.checkedAt,
-      checkedSequence: previous.checkedSequence,
-      planType: previous.planType,
-      stale: previous.stale,
-    };
-  }
-
-  if (incoming.status === 'success') {
-    const previousOrder =
-      previous.status === 'error' || previous.status === 'loading'
-        ? compareQuotaOrder(
-            previous.checkedSequence,
-            previous.checkedAt ?? previous.observedAt,
-            incoming.observedSequence,
-            incoming.observedAt
-          )
-        : compareQuotaOrder(
-            previous.observedSequence,
-            previous.observedAt,
-            incoming.observedSequence,
-            incoming.observedAt
-          );
-    if (
-      previousOrder > 0 ||
-      (previousOrder === 0 && previous.status === 'error' && previous.checkedSequence !== undefined)
-    ) {
-      return withPlan(previous, incoming);
-    }
-    const planType = incoming.planType ?? previous.planType;
-    return incoming.planType === planType ? incoming : { ...incoming, planType };
-  }
-
-  if (incoming.status === 'error') {
-    const previousSequence =
-      previous.status === 'error' ? previous.checkedSequence : previous.observedSequence;
-    const previousTime =
-      previous.status === 'error'
-        ? (previous.checkedAt ?? previous.observedAt)
-        : previous.observedAt;
-    if (
-      (incoming.checkedSequence !== undefined || incoming.checkedAt || incoming.observedAt) &&
-      compareQuotaOrder(
-        previousSequence,
-        previousTime,
-        incoming.checkedSequence,
-        incoming.checkedAt ?? incoming.observedAt
-      ) > 0
-    ) {
-      return previous;
-    }
-    if (
-      previous.observedAt ||
-      previous.windows.length ||
-      previous.extraUsage ||
-      previous.dollarWindows?.length
-    ) {
-      return {
-        ...incoming,
-        windows: previous.windows,
-        extraUsage: previous.extraUsage,
-        dollarWindows: previous.dollarWindows,
-        observedAt: previous.observedAt,
-        observedSequence: previous.observedSequence,
-        planType: previous.planType,
-        stale: true,
-      };
-    }
-  }
-
-  return incoming;
-};
-
 export const stampClaudeQuotaState = (
   state: ClaudeQuotaState,
   file: Pick<AuthFileItem, 'name' | 'authIndex' | 'provider' | 'type' | 'email' | 'projectId'>,
@@ -143,10 +30,6 @@ export const stampClaudeQuotaState = (
   sourceCredentialIdentity = getQuotaSourceIdentity(file)
 ): ClaudeQuotaState => ({
   ...state,
-  checkedAt:
-    state.status === 'loading'
-      ? state.checkedAt
-      : (state.checkedAt ?? state.observedAt ?? new Date().toISOString()),
   sourceAuthIndex: typeof file.authIndex === 'string' ? file.authIndex : '',
   sourceConnectionRevision: connectionRevision,
   sourceFileGeneration: generation.fileGenerations[file.name] ?? 0,
@@ -223,18 +106,7 @@ export const useQuotaStore = create<QuotaStoreState>((set) => ({
       antigravityQuota: resolveUpdater(updater, state.antigravityQuota),
     })),
   setClaudeQuota: (updater) =>
-    set((state) => {
-      const next = resolveUpdater(updater, state.claudeQuota);
-      let merged = next;
-      for (const [key, quota] of Object.entries(next)) {
-        const previous = state.claudeQuota[key];
-        const resolved = mergeClaudeQuotaState(previous, quota);
-        if (resolved === quota) continue;
-        if (merged === next) merged = { ...next };
-        merged[key] = resolved;
-      }
-      return { claudeQuota: merged };
-    }),
+    set((state) => ({ claudeQuota: resolveUpdater(updater, state.claudeQuota) })),
   setCodexQuota: (updater) =>
     set((state) => ({
       codexQuota: resolveUpdater(updater, state.codexQuota),
