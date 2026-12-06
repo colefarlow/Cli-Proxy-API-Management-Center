@@ -12,5 +12,9 @@ export { useModelsStore } from './useModelsStore';
 export {
   captureQuotaCacheGeneration,
   commitIfQuotaCacheCurrent,
+  isClaudeQuotaStateCurrent,
+  mergeClaudeQuotaState,
+  stampClaudeQuotaState,
   useQuotaStore,
+  type QuotaCacheGeneration,
 } from './useQuotaStore';

@@ -41,7 +41,9 @@ describe('Atelier observations', () => {
   test('explains a failed helper check with a known reason without changing its cadence', () => {
     const helper = { enabled: true, lastRun: new Date().toISOString(), lastStatus: 'skipped' };
     const priority = (lastReason: string) =>
-      recommendationChecks({}, [], { ...helper, lastReason }).find((check) => check.id === 'priority');
+      recommendationChecks({}, [], { ...helper, lastReason }).find(
+        (check) => check.id === 'priority'
+      );
 
     expect(priority('quota_read_failed')).toMatchObject({
       state: 'off',
@@ -68,6 +70,14 @@ describe('Atelier observations', () => {
     expect(quotaWindow({})).toBeNull();
     expect(quotaWindow({ utilization: '12' })).toBeNull();
     expect(quotaWindow({ utilization: 125 })).toEqual({ remaining: 0, resetsAt: null });
+  });
+
+  test('an invalid numeric reset is retained as an unknown date instead of throwing', () => {
+    expect(() => quotaWindow({ utilization: 20, reset_at: Number.MAX_VALUE })).not.toThrow();
+    expect(quotaWindow({ utilization: 20, reset_at: Number.MAX_VALUE })).toEqual({
+      remaining: 80,
+      resetsAt: null,
+    });
   });
   test('tracks actual account counters without assuming health from failure history', () => {
     const result = summarizeAccounts([

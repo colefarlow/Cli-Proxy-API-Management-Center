@@ -1,22 +1,34 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { authFilesApi } from '@/services/api';
 import { apiClient } from '@/services/api/client';
 import type { AuthFileItem } from '@/types/authFile';
+import {
+  captureQuotaCacheGeneration,
+  commitIfQuotaCacheCurrent,
+  stampClaudeQuotaState,
+  useQuotaStore,
+  type QuotaCacheGeneration,
+} from '@/stores';
+import { getQuotaCacheKey } from '@/utils/quota/identity';
+import {
+  buildClaudeQuotaDataFromUsage,
+  CLAUDE_CONFIG,
+} from '@/features/quota/providers/claude/data';
 import type { AccountQuota, HelperStatus, RecordValue } from './atelierData';
 import {
   ATELIER_QUOTA_POLL_OPTIONS,
   mergeQuotaPollResult,
   pollAccountQuotas,
   readyQuotaPollTargets,
-  type ClaudeUsageObservation,
   type QuotaPollTarget,
+  quotaTargetKey,
 } from './quotaPolling';
 
 export interface AtelierSnapshot {
   accounts: AuthFileItem[];
   config: RecordValue;
   quotas: Record<string, AccountQuota>;
-  claudeUsage: Record<string, ClaudeUsageObservation>;
   helper: HelperStatus | null;
   observedAt: Date | null;
   connectionRevision: number | null;
@@ -25,20 +37,22 @@ const EMPTY: AtelierSnapshot = {
   accounts: [],
   config: {},
   quotas: {},
-  claudeUsage: {},
   helper: null,
   observedAt: null,
   connectionRevision: null,
 };
 
 export function useAtelierSnapshot() {
+  const { t } = useTranslation();
   const [snapshot, setSnapshot] = useState<AtelierSnapshot>(EMPTY);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const refreshPromiseRef = useRef<Promise<void> | null>(null);
   const refreshRevisionRef = useRef<number | null>(null);
   const snapshotRevisionRef = useRef<number | null>(null);
-  const retryAtByAuthIndexRef = useRef<Record<string, number>>({});
+  const retryAtByTargetRef = useRef<Record<string, number>>({});
+  const activeRef = useRef(true);
+  const setClaudeQuota = useQuotaStore((state) => state.setClaudeQuota);
   const refresh = useCallback((): Promise<void> => {
     const revision = apiClient.getConnectionRevision();
     if (refreshPromiseRef.current && refreshRevisionRef.current === revision) {
@@ -46,12 +60,12 @@ export function useAtelierSnapshot() {
     }
     if (snapshotRevisionRef.current !== null && snapshotRevisionRef.current !== revision) {
       snapshotRevisionRef.current = null;
-      retryAtByAuthIndexRef.current = {};
+      retryAtByTargetRef.current = {};
       setSnapshot(EMPTY);
     }
     setLoading(true);
     const connection = apiClient.captureConnection();
-    const isCurrent = () => revision === apiClient.getConnectionRevision();
+    const isCurrent = () => activeRef.current && revision === apiClient.getConnectionRevision();
     const task = (async () => {
       try {
         const [files, config, helper] = await Promise.all([
@@ -62,32 +76,36 @@ export function useAtelierSnapshot() {
             : Promise.resolve(null),
         ]);
         if (!isCurrent()) return;
-        const fileByName = new Map(files.files.map((file) => [file.name, file]));
+        const generations = new Map<string, QuotaCacheGeneration>();
         const targets: QuotaPollTarget[] = files.files
           .filter(
             (file) =>
               !file.disabled && ['claude', 'codex'].includes(String(file.provider ?? file.type))
           )
-          .map((file) => ({
-            name: file.name,
-            provider: (file.provider ?? file.type) === 'claude' ? 'claude' : 'codex',
-            authIndex: typeof file.authIndex === 'string' ? file.authIndex : '',
-          }));
-        const activeAuthIndexes = new Set(targets.map((target) => target.authIndex));
-        Object.keys(retryAtByAuthIndexRef.current).forEach((authIndex) => {
-          if (!activeAuthIndexes.has(authIndex)) delete retryAtByAuthIndexRef.current[authIndex];
+          .map((file) => {
+            const generation = captureQuotaCacheGeneration(file.name);
+            const target: QuotaPollTarget = {
+              name: file.name,
+              provider: (file.provider ?? file.type) === 'claude' ? 'claude' : 'codex',
+              authIndex: typeof file.authIndex === 'string' ? file.authIndex : '',
+              fileGeneration: generation.fileGenerations[file.name] ?? 0,
+            };
+            generations.set(quotaTargetKey(target), generation);
+            return target;
+          });
+        const activeTargetKeys = new Set(targets.map(quotaTargetKey));
+        Object.keys(retryAtByTargetRef.current).forEach((targetKey) => {
+          if (!activeTargetKeys.has(targetKey)) delete retryAtByTargetRef.current[targetKey];
         });
         const poll = await pollAccountQuotas(
-          readyQuotaPollTargets(targets, retryAtByAuthIndexRef.current),
+          readyQuotaPollTargets(targets, retryAtByTargetRef.current),
           async (target) => {
-            const file = fileByName.get(target.name);
-            const authIndex = file?.authIndex;
-            if (typeof authIndex !== 'string' || !authIndex.trim()) {
+            if (!target.authIndex.trim()) {
               return { statusCode: 400, body: null };
             }
             const claude = target.provider === 'claude';
             const result = await connection.post<RecordValue>('/requests/api-call', {
-              auth_index: authIndex,
+              auth_index: target.authIndex,
               method: 'GET',
               url: claude
                 ? 'https://api.anthropic.com/api/oauth/usage'
@@ -107,29 +125,92 @@ export function useAtelierSnapshot() {
           { ...ATELIER_QUOTA_POLL_OPTIONS, isCurrent }
         );
         if (!isCurrent() || poll.aborted) return;
-        poll.successes.forEach(({ authIndex }) => delete retryAtByAuthIndexRef.current[authIndex]);
-        poll.failures.forEach((failure) => {
+        const currentTargetKeys = new Set(
+          targets
+            .filter((target) => {
+              const generation = generations.get(quotaTargetKey(target));
+              return Boolean(
+                generation && commitIfQuotaCacheCurrent(generation, () => {}, target.name)
+              );
+            })
+            .map(quotaTargetKey)
+        );
+        const currentTargets = targets.filter((target) =>
+          currentTargetKeys.has(quotaTargetKey(target))
+        );
+        const currentPoll = {
+          ...poll,
+          successes: poll.successes.filter((entry) => currentTargetKeys.has(quotaTargetKey(entry))),
+          failures: poll.failures.filter((entry) => currentTargetKeys.has(quotaTargetKey(entry))),
+        };
+        currentPoll.successes.forEach(
+          (entry) => delete retryAtByTargetRef.current[quotaTargetKey(entry)]
+        );
+        currentPoll.failures.forEach((failure) => {
           if (failure.retryAtMs === undefined) return;
-          const target = targets.find((candidate) => candidate.name === failure.name);
-          if (target) retryAtByAuthIndexRef.current[target.authIndex] = failure.retryAtMs;
+          retryAtByTargetRef.current[quotaTargetKey(failure)] = failure.retryAtMs;
+        });
+        currentPoll.successes.forEach((success) => {
+          if (success.provider !== 'claude') return;
+          const generation = generations.get(quotaTargetKey(success));
+          if (!generation) return;
+          const data = buildClaudeQuotaDataFromUsage(success.payload, t, success.observedAt, null);
+          if (!data) return;
+          const file = { name: success.name, authIndex: success.authIndex };
+          const state = stampClaudeQuotaState(
+            CLAUDE_CONFIG.buildSuccessState(data),
+            file,
+            generation,
+            revision
+          );
+          commitIfQuotaCacheCurrent(
+            generation,
+            () =>
+              setClaudeQuota((previous) => ({
+                ...previous,
+                [getQuotaCacheKey(file)]: state,
+              })),
+            success.name
+          );
+        });
+        currentPoll.failures.forEach((failure) => {
+          if (failure.provider !== 'claude') return;
+          const generation = generations.get(quotaTargetKey(failure));
+          if (!generation) return;
+          const file = { name: failure.name, authIndex: failure.authIndex };
+          const state = stampClaudeQuotaState(
+            {
+              ...CLAUDE_CONFIG.buildErrorState(t('atelier.quota_unavailable'), failure.statusCode),
+              checkedAt: failure.checkedAt,
+            },
+            file,
+            generation,
+            revision
+          );
+          commitIfQuotaCacheCurrent(
+            generation,
+            () =>
+              setClaudeQuota((previous) => ({
+                ...previous,
+                [getQuotaCacheKey(file)]: state,
+              })),
+            failure.name
+          );
         });
         const observedAt = new Date().toISOString();
         setSnapshot((current) => {
           const previous = snapshotRevisionRef.current === revision ? current : EMPTY;
-          const merged = mergeQuotaPollResult(
+          const quotas = mergeQuotaPollResult(
             previous.quotas,
-            previous.claudeUsage,
-            targets,
-            poll,
-            observedAt,
+            currentTargets,
+            currentPoll,
             revision
           );
           snapshotRevisionRef.current = revision;
           return {
             accounts: files.files,
             config,
-            quotas: merged.quotas,
-            claudeUsage: merged.claudeUsage,
+            quotas,
             helper,
             observedAt: new Date(observedAt),
             connectionRevision: revision,
@@ -151,8 +232,9 @@ export function useAtelierSnapshot() {
       }
     });
     return task;
-  }, []);
+  }, [setClaudeQuota, t]);
   useEffect(() => {
+    activeRef.current = true;
     void refresh();
     const timer = setInterval(() => {
       if (document.visibilityState !== 'hidden') void refresh();
@@ -162,6 +244,7 @@ export function useAtelierSnapshot() {
     };
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
+      activeRef.current = false;
       clearInterval(timer);
       document.removeEventListener('visibilitychange', handleVisibility);
     };

@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Outlet, RouterProvider, createHashRouter } from 'react-router-dom';
+import { Outlet, RouterProvider, createHashRouter, useLocation } from 'react-router-dom';
 import { LoginPage } from '@/pages/LoginPage';
 import { NotificationContainer } from '@/components/common/NotificationContainer';
 import { ConfirmationModal } from '@/components/common/ConfirmationModal';
@@ -7,6 +7,7 @@ import { LoginRevealVeil } from '@/components/common/LoginRevealVeil';
 import { AtelierLayout as MainLayout } from '@/features/atelier/AtelierLayout';
 import { MainLayout as OriginalLayout } from '@/components/layout/MainLayout';
 import { useInterfaceStore } from '@/features/atelier/interfaceStore';
+import { useAtelierSnapshot } from '@/features/atelier/useAtelierSnapshot';
 import { useTranslation } from 'react-i18next';
 import { triggerHeaderRefresh } from '@/hooks/useHeaderRefresh';
 import { ProtectedRoute } from '@/router/ProtectedRoute';
@@ -25,7 +26,13 @@ function RootShell() {
 
 function ManagementLayout() {
   const original = useInterfaceStore((state) => state.original);
+  const location = useLocation();
+  const snapshot = useAtelierSnapshot();
+  const refreshSnapshot = snapshot.refresh;
   const { t } = useTranslation();
+  useEffect(() => {
+    if (location.pathname === '/auth-files') void refreshSnapshot();
+  }, [location.pathname, refreshSnapshot]);
   return original ? (
     <>
       <OriginalLayout />
@@ -37,7 +44,7 @@ function ManagementLayout() {
       </button>
     </>
   ) : (
-    <MainLayout />
+    <MainLayout snapshot={snapshot} />
   );
 }
 

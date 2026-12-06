@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { MainRoutes } from '@/router/MainRoutes';
 import { useAuthStore } from '@/stores';
 import { triggerHeaderRefresh } from '@/hooks/useHeaderRefresh';
-import { useAtelierSnapshot } from './useAtelierSnapshot';
+import type { useAtelierSnapshot } from './useAtelierSnapshot';
 import { Glyph } from './Glyph';
 import { SnapshotContext } from './AtelierContext';
 import { recommendationChecks } from './atelierData';
@@ -28,11 +28,10 @@ const routeTitles: Record<string, string> = {
   '/advanced': 'advanced',
 };
 
-export function AtelierLayout() {
+export function AtelierLayout({ snapshot }: { snapshot: ReturnType<typeof useAtelierSnapshot> }) {
   const { t } = useTranslation();
   const location = useLocation();
   const navigate = useNavigate();
-  const snapshot = useAtelierSnapshot();
   const [query, setQuery] = useState('');
   const version = useAuthStore((state) => state.serverVersion);
   const section = navigationSection(location.pathname);
@@ -50,9 +49,6 @@ export function AtelierLayout() {
     window.addEventListener('atelier-refresh', handler);
     return () => window.removeEventListener('atelier-refresh', handler);
   }, [refresh]);
-  useEffect(() => {
-    if (location.pathname === '/auth-files') void refresh();
-  }, [location.pathname, refresh]);
   return (
     <SnapshotContext.Provider value={{ ...snapshot, query }}>
       <div className="atelier-app">

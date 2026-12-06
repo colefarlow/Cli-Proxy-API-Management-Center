@@ -3,17 +3,23 @@ import { useTranslation } from 'react-i18next';
 import {
   captureQuotaCacheGeneration,
   commitIfQuotaCacheCurrent,
+  isClaudeQuotaStateCurrent,
   useNotificationStore,
   useQuotaStore,
 } from '@/stores';
 import type { AuthFileItem, ClaudeQuotaState } from '@/types';
 import { getStatusFromError, resolveQuotaErrorMessage } from '@/utils/quota';
 import { getQuotaCacheKey } from '@/utils/quota/identity';
+import { apiClient } from '@/services/api/client';
 import { isRuntimeOnlyAuthFile, type QuotaProviderType } from '@/features/authFiles/constants';
 import { Button } from '@/components/ui/Button';
 import { IconRefreshCw } from '@/components/ui/icons';
 import { bindQuotaClasses } from '@/features/quota/types';
-import { QUOTA_ADAPTERS, type QuotaCardState } from '@/features/quota/providers';
+import {
+  QUOTA_ADAPTERS,
+  stampQuotaCardState,
+  type QuotaCardState,
+} from '@/features/quota/providers';
 import { hasClaudeUsageData } from '@/features/quota/providers/claude/data';
 import styles from './AuthFileQuota.module.scss';
 
@@ -43,7 +49,7 @@ export function AuthFileQuotaSection(props: AuthFileQuotaSectionProps) {
   const adapter = QUOTA_ADAPTERS[quotaType];
   const cacheKey = getQuotaCacheKey(file);
 
-  const quota = useQuotaStore((state) => {
+  const storedQuota = useQuotaStore((state) => {
     if (quotaType === 'antigravity')
       return state.antigravityQuota[cacheKey] as QuotaCardState | undefined;
     if (quotaType === 'claude') return state.claudeQuota[cacheKey] as QuotaCardState | undefined;
@@ -55,6 +61,17 @@ export function AuthFileQuotaSection(props: AuthFileQuotaSectionProps) {
     if (quotaType === 'xai') return state.xaiQuota[cacheKey] as QuotaCardState | undefined;
     return assertNever(quotaType);
   });
+  const currentGeneration = captureQuotaCacheGeneration(file.name);
+  const quota =
+    quotaType === 'claude' &&
+    !isClaudeQuotaStateCurrent(
+      storedQuota as ClaudeQuotaState | undefined,
+      file,
+      currentGeneration,
+      apiClient.getConnectionRevision()
+    )
+      ? undefined
+      : storedQuota;
   const retainedClaudeUsage =
     quotaType === 'claude' && hasClaudeUsageData(quota as ClaudeQuotaState | undefined);
 
@@ -69,10 +86,18 @@ export function AuthFileQuotaSection(props: AuthFileQuotaSectionProps) {
     if (quota?.status === 'loading' || resettingQuota) return;
 
     const cacheGeneration = captureQuotaCacheGeneration(file.name);
+    const connectionRevision = apiClient.getConnectionRevision();
 
     updateQuotaState((prev) => ({
       ...prev,
-      [cacheKey]: adapter.buildLoadingState(),
+      [cacheKey]: stampQuotaCardState(
+        adapter,
+        adapter.buildLoadingState(),
+        file,
+        cacheGeneration,
+        connectionRevision,
+        new Date().toISOString()
+      ),
     }));
 
     try {
@@ -80,7 +105,13 @@ export function AuthFileQuotaSection(props: AuthFileQuotaSectionProps) {
       commitIfQuotaCacheCurrent(cacheGeneration, () => {
         updateQuotaState((prev) => ({
           ...prev,
-          [cacheKey]: adapter.buildSuccessState(data),
+          [cacheKey]: stampQuotaCardState(
+            adapter,
+            adapter.buildSuccessState(data),
+            file,
+            cacheGeneration,
+            connectionRevision
+          ),
         }));
         showNotification(t('auth_files.quota_refresh_success', { name: file.name }), 'success');
       });
@@ -90,7 +121,14 @@ export function AuthFileQuotaSection(props: AuthFileQuotaSectionProps) {
       commitIfQuotaCacheCurrent(cacheGeneration, () => {
         updateQuotaState((prev) => ({
           ...prev,
-          [cacheKey]: adapter.buildErrorState(message, status),
+          [cacheKey]: stampQuotaCardState(
+            adapter,
+            adapter.buildErrorState(message, status),
+            file,
+            cacheGeneration,
+            connectionRevision,
+            new Date().toISOString()
+          ),
         }));
         showNotification(
           t('auth_files.quota_refresh_failed', { name: file.name, message }),

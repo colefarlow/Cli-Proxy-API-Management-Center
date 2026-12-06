@@ -14,6 +14,12 @@ export interface AccountQuota {
   weekly: QuotaWindow | null;
   short: QuotaWindow | null;
   error: boolean;
+  provider: 'claude' | 'codex';
+  authIndex: string;
+  connectionRevision: number;
+  fileGeneration: number;
+  checkedAt: string;
+  observedAt: string | null;
 }
 export interface HelperStatus {
   enabled: boolean;
@@ -33,9 +39,13 @@ export function quotaWindow(value: unknown): QuotaWindow | null {
   const data = record(value);
   const used = data.utilization ?? data.used_percent;
   if (typeof used !== 'number' || !Number.isFinite(used) || used < 0) return null;
+  const numericReset = typeof data.reset_at === 'number' ? data.reset_at * 1000 : NaN;
+  const numericResetDate = Number.isFinite(numericReset) ? new Date(numericReset) : null;
   const reset =
     data.resets_at ??
-    (typeof data.reset_at === 'number' ? new Date(data.reset_at * 1000).toISOString() : null);
+    (numericResetDate && Number.isFinite(numericResetDate.getTime())
+      ? numericResetDate.toISOString()
+      : null);
   return {
     remaining: Math.max(0, Math.min(100, 100 - used)),
     resetsAt: typeof reset === 'string' && Number.isFinite(Date.parse(reset)) ? reset : null,
@@ -163,7 +173,9 @@ export function recommendationChecks(
     {
       ...check(
         'retries',
-        rounds === undefined ? undefined : rounds === 2 && (credentialCap === 3 || credentialCap === 4),
+        rounds === undefined
+          ? undefined
+          : rounds === 2 && (credentialCap === 3 || credentialCap === 4),
         true,
         `${String(rounds ?? '—')} / ${String(credentialCap ?? '—')}`
       ),

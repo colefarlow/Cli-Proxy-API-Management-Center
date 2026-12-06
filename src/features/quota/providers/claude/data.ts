@@ -237,31 +237,32 @@ const fetchClaudeQuota = async (file: AuthFileItem, t: TFunction): Promise<Claud
     throw new Error(t('claude_quota.missing_auth_index'));
   }
 
-  const [usageResult, profileResult] = await Promise.allSettled([
-    apiCallApi.request({
-      authIndex,
-      method: 'GET',
-      url: CLAUDE_USAGE_URL,
-      header: { ...CLAUDE_REQUEST_HEADERS, Accept: 'application/json' },
-    }),
-    apiCallApi.request({
+  const usageRequest = apiCallApi.request({
+    authIndex,
+    method: 'GET',
+    url: CLAUDE_USAGE_URL,
+    header: { ...CLAUDE_REQUEST_HEADERS, Accept: 'application/json' },
+  });
+  const profileRequest = apiCallApi
+    .request({
       authIndex,
       method: 'GET',
       url: CLAUDE_PROFILE_URL,
       header: { ...CLAUDE_REQUEST_HEADERS },
-    }),
-  ]);
+    })
+    .then(
+      (value) => ({ status: 'fulfilled' as const, value }),
+      (reason: unknown) => ({ status: 'rejected' as const, reason })
+    );
 
-  if (usageResult.status === 'rejected') {
-    throw usageResult.reason;
-  }
-
-  const result = usageResult.value;
+  const result = await usageRequest;
+  const observedAt = new Date().toISOString();
 
   if (result.statusCode < 200 || result.statusCode >= 300) {
     throw createStatusError(getApiCallErrorMessage(result), result.statusCode);
   }
 
+  const profileResult = await profileRequest;
   const planType =
     profileResult.status === 'fulfilled' &&
     profileResult.value.statusCode >= 200 &&
@@ -270,7 +271,12 @@ const fetchClaudeQuota = async (file: AuthFileItem, t: TFunction): Promise<Claud
           parseClaudeProfilePayload(profileResult.value.body ?? profileResult.value.bodyText)
         )
       : null;
-  const data = buildClaudeQuotaDataFromUsage(result.body ?? result.bodyText, t, undefined, planType);
+  const data = buildClaudeQuotaDataFromUsage(
+    result.body ?? result.bodyText,
+    t,
+    observedAt,
+    planType
+  );
   if (!data) throw new Error(t('claude_quota.empty_windows'));
   return data;
 };

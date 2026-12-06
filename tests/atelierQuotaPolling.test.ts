@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import {
   mergeQuotaPollResult,
   pollAccountQuotas,
+  quotaTargetKey,
   readyQuotaPollTargets,
   type QuotaPollTarget,
 } from '@/features/atelier/quotaPolling';
@@ -10,6 +12,7 @@ const claude = (name: string): QuotaPollTarget => ({
   name,
   provider: 'claude',
   authIndex: `${name}-index`,
+  fileGeneration: 0,
 });
 const ok = (utilization = 25) => ({
   statusCode: 200,
@@ -45,6 +48,24 @@ describe('Atelier account quota polling', () => {
     expect(sleeps).toEqual([250, 250]);
   });
 
+  test('timestamps each successful response when that account returns', async () => {
+    const times = [Date.parse('2026-12-05T00:00:01Z'), Date.parse('2026-12-05T00:00:09Z')];
+    const result = await pollAccountQuotas(
+      [claude('first.json'), claude('second.json')],
+      async () => ok(),
+      {
+        spacingMs: 0,
+        rateLimitBackoffMs: 300000,
+        sleep: async () => {},
+        now: () => times.shift() ?? 0,
+      }
+    );
+    expect(result.successes.map((entry) => entry.observedAt)).toEqual([
+      '2026-12-05T00:00:01.000Z',
+      '2026-12-05T00:00:09.000Z',
+    ]);
+  });
+
   test('backs off a 429 until a later poll without retrying in the same cycle', async () => {
     let calls = 0;
     const result = await pollAccountQuotas(
@@ -62,11 +83,11 @@ describe('Atelier account quota polling', () => {
     );
     expect(calls).toBe(1);
     expect(result.failures).toEqual([
-      {
+      expect.objectContaining({
         name: 'limited.json',
         statusCode: 429,
         retryAtMs: Date.parse('2026-12-05T00:05:00Z'),
-      },
+      }),
     ]);
   });
 
@@ -87,23 +108,23 @@ describe('Atelier account quota polling', () => {
     );
     expect(calls).toBe(1);
     expect(result.failures).toEqual([
-      {
+      expect.objectContaining({
         name: 'limited.json',
         statusCode: 429,
         retryAtMs: Date.parse('2026-12-05T00:10:00Z'),
-      },
+      }),
     ]);
     expect(
       readyQuotaPollTargets(
         [claude('limited.json')],
-        { 'limited.json-index': Date.parse('2026-12-05T00:10:00Z') },
+        { [quotaTargetKey(claude('limited.json'))]: Date.parse('2026-12-05T00:10:00Z') },
         Date.parse('2026-12-05T00:05:00Z')
       )
     ).toEqual([]);
     expect(
       readyQuotaPollTargets(
         [claude('limited.json')],
-        { 'limited.json-index': Date.parse('2026-12-05T00:10:00Z') },
+        { [quotaTargetKey(claude('limited.json'))]: Date.parse('2026-12-05T00:10:00Z') },
         Date.parse('2026-12-05T00:10:00Z')
       )
     ).toEqual([claude('limited.json')]);
@@ -113,34 +134,37 @@ describe('Atelier account quota polling', () => {
     const target = claude('first-failure.json');
     const first = mergeQuotaPollResult(
       {},
-      {},
       [target],
       {
         successes: [],
-        failures: [{ name: target.name, statusCode: 429, retryAtMs: 1000 }],
+        failures: [
+          {
+            ...target,
+            statusCode: 429,
+            retryAtMs: 1000,
+            checkedAt: '2026-12-05T00:00:00Z',
+          },
+        ],
         aborted: false,
       },
-      '2026-12-05T00:00:00Z',
       7
     );
-    expect(first.quotas[target.name]).toEqual({ weekly: null, short: null, error: true });
-    expect(first.claudeUsage[target.name]).toEqual({
-      payload: null,
-      observedAt: null,
+    const key = quotaTargetKey(target);
+    expect(first[key]).toMatchObject({
+      weekly: null,
+      short: null,
+      error: true,
       authIndex: target.authIndex,
       connectionRevision: 7,
     });
 
     const skipped = mergeQuotaPollResult(
-      first.quotas,
-      first.claudeUsage,
+      first,
       [target],
       { successes: [], failures: [], aborted: false },
-      '2026-12-05T00:05:00Z',
       7
     );
-    expect(skipped.quotas[target.name]).toEqual(first.quotas[target.name]);
-    expect(skipped.claudeUsage[target.name]).toEqual(first.claudeUsage[target.name]);
+    expect(skipped[key]).toEqual(first[key]);
   });
 
   test('treats malformed successful Claude bodies as failures', async () => {
@@ -151,7 +175,9 @@ describe('Atelier account quota polling', () => {
         { spacingMs: 0, rateLimitBackoffMs: 300000, sleep: async () => {} }
       );
       expect(result.successes).toEqual([]);
-      expect(result.failures).toEqual([{ name: 'malformed.json', statusCode: 200 }]);
+      expect(result.failures).toEqual([
+        expect.objectContaining({ name: 'malformed.json', statusCode: 200 }),
+      ]);
     }
   });
 
@@ -178,62 +204,73 @@ describe('Atelier account quota polling', () => {
   });
 
   test('retains last-good values on transient failures and prunes removed accounts', () => {
+    const kept = claude('kept.json');
+    const removed = claude('removed.json');
     const previousQuota = {
-      'kept.json': {
+      [quotaTargetKey(kept)]: {
         weekly: { remaining: 80, resetsAt: '2026-12-12T00:00:00Z' },
         short: { remaining: 70, resetsAt: '2026-12-06T00:00:00Z' },
         error: false,
+        provider: 'claude' as const,
+        authIndex: kept.authIndex,
+        connectionRevision: 7,
+        fileGeneration: 0,
+        checkedAt: '2026-12-05T00:00:00Z',
+        observedAt: '2026-12-05T00:00:00Z',
       },
-      'removed.json': {
+      [quotaTargetKey(removed)]: {
         weekly: { remaining: 10, resetsAt: null },
         short: null,
         error: false,
+        provider: 'claude' as const,
+        authIndex: removed.authIndex,
+        connectionRevision: 7,
+        fileGeneration: 0,
+        checkedAt: '2026-12-05T00:00:00Z',
+        observedAt: '2026-12-05T00:00:00Z',
       },
     };
-    const previousUsage = {
-      'kept.json': {
-        payload: ok(20).body,
-        observedAt: '2026-12-05T00:00:00Z',
-        authIndex: 'kept.json-index',
-        connectionRevision: 7,
-      },
-      'removed.json': {
-        payload: ok(90).body,
-        observedAt: '2026-12-05T00:00:00Z',
-        authIndex: 'removed.json-index',
-        connectionRevision: 7,
-      },
-    };
+    const added = claude('new.json');
 
     const merged = mergeQuotaPollResult(
       previousQuota,
-      previousUsage,
-      [claude('kept.json'), claude('new.json')],
+      [kept, added],
       {
         successes: [
           {
-            name: 'new.json',
-            provider: 'claude',
-            authIndex: 'new.json-index',
+            ...added,
             payload: ok(30).body,
+            observedAt: '2026-12-05T01:00:00Z',
           },
         ],
-        failures: [{ name: 'kept.json', statusCode: 503 }],
+        failures: [{ ...kept, statusCode: 503, checkedAt: '2026-12-05T01:00:00Z' }],
         aborted: false,
       },
-      '2026-12-05T01:00:00Z',
       7
     );
 
-    expect(merged.quotas['kept.json']).toEqual({ ...previousQuota['kept.json'], error: true });
-    expect(merged.claudeUsage['kept.json']).toEqual(previousUsage['kept.json']);
-    expect(merged.quotas['new.json']).toMatchObject({ error: false });
-    expect(merged.claudeUsage['new.json'].observedAt).toBe('2026-12-05T01:00:00Z');
-    expect(merged.claudeUsage['new.json']).toMatchObject({
-      authIndex: 'new.json-index',
-      connectionRevision: 7,
+    expect(merged[quotaTargetKey(kept)]).toMatchObject({ error: true });
+    expect(merged[quotaTargetKey(added)]).toMatchObject({
+      error: false,
+      observedAt: '2026-12-05T01:00:00Z',
     });
-    expect(merged.quotas).not.toHaveProperty('removed.json');
-    expect(merged.claudeUsage).not.toHaveProperty('removed.json');
+    expect(merged).not.toHaveProperty(quotaTargetKey(removed));
+  });
+
+  test('shared Accounts has no Atelier context dependency and requests use the target auth index', () => {
+    const accounts = readFileSync(
+      new URL('../src/features/authFiles/AuthFilesPage.tsx', import.meta.url),
+      'utf8'
+    );
+    const snapshot = readFileSync(
+      new URL('../src/features/atelier/useAtelierSnapshot.ts', import.meta.url),
+      'utf8'
+    );
+    const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    expect(accounts).not.toContain('useAtelier');
+    expect(snapshot).not.toContain('fileByName');
+    expect(snapshot).toContain('auth_index: target.authIndex');
+    expect(app).toContain('const snapshot = useAtelierSnapshot()');
+    expect(app).toContain('<MainLayout snapshot={snapshot} />');
   });
 });

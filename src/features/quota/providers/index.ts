@@ -7,8 +7,8 @@
 
 import type { ComponentType } from 'react';
 import type { TFunction } from 'i18next';
-import { useQuotaStore } from '@/stores';
-import type { AuthFileItem } from '@/types';
+import { stampClaudeQuotaState, useQuotaStore, type QuotaCacheGeneration } from '@/stores';
+import type { AuthFileItem, ClaudeQuotaState } from '@/types';
 import type { QuotaBodyProps } from '../types';
 import type { QuotaProviderType, QuotaStore } from './types';
 import { ANTIGRAVITY_CONFIG } from './antigravity/data';
@@ -76,3 +76,20 @@ export const getQuotaSetter = (adapter: QuotaAdapter): QuotaMapUpdater =>
 /** 取 adapter 对应的额度缓存快照（getState 直读，不建立订阅）。 */
 export const getQuotaMap = (adapter: QuotaAdapter): Record<string, QuotaCardState> =>
   adapter.storeSelector(useQuotaStore.getState() as unknown as QuotaStore);
+
+export const stampQuotaCardState = (
+  adapter: QuotaAdapter,
+  state: QuotaCardState,
+  file: AuthFileItem,
+  generation: QuotaCacheGeneration,
+  connectionRevision: number,
+  checkedAt?: string
+): QuotaCardState =>
+  adapter.type === 'claude'
+    ? stampClaudeQuotaState(
+        { ...(state as ClaudeQuotaState), ...(checkedAt ? { checkedAt } : {}) },
+        file,
+        generation,
+        connectionRevision
+      )
+    : state;
