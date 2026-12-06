@@ -4,6 +4,7 @@ import {
   buildVisibleClaudeQuotaStates,
   mergeClaudeQuotaCardUpdates,
 } from '@/features/atelier/claudeQuotaBridge';
+import { useQuotaStore } from '@/stores';
 
 describe('Atelier Claude quota card bridge', () => {
   test('hydrates only visible enabled Claude cards from shared snapshot reads', () => {
@@ -138,6 +139,24 @@ describe('Atelier Claude quota card bridge', () => {
     expect(mergeClaudeQuotaCardUpdates(previous, updates)['visible.json'].planType).toBe(
       'plan_max20'
     );
+
+    const replaced = mergeClaudeQuotaCardUpdates(
+      {
+        'visible.json': {
+          ...previous['visible.json'],
+          sourceAuthIndex: 'old-index',
+          sourceConnectionRevision: 7,
+        },
+      },
+      {
+        'visible.json': {
+          ...updates['visible.json'],
+          sourceAuthIndex: 'new-index',
+          sourceConnectionRevision: 7,
+        },
+      }
+    );
+    expect(replaced['visible.json'].planType).toBeNull();
   });
 
   test('marks an equal-timestamp last-good card stale when renewal fails', () => {
@@ -159,5 +178,46 @@ describe('Atelier Claude quota card bridge', () => {
       stale: true,
       observedAt,
     });
+  });
+
+  test('a failed replacement cannot restore windows or plan from the old same-name account', () => {
+    const store = useQuotaStore.getState();
+    store.clearQuotaCache();
+    store.setClaudeQuota({
+      'same-name.json': {
+        status: 'success',
+        windows: [
+          {
+            id: 'old',
+            label: 'Old account',
+            usedPercent: 10,
+            resetLabel: '',
+          },
+        ],
+        planType: 'plan_max20',
+        observedAt: '2026-12-05T00:00:00Z',
+        sourceAuthIndex: 'old-index',
+        sourceConnectionRevision: 7,
+      },
+    });
+    store.setClaudeQuota({
+      'same-name.json': {
+        status: 'error',
+        windows: [],
+        error: 'unavailable',
+        stale: false,
+        planType: null,
+        sourceAuthIndex: 'new-index',
+        sourceConnectionRevision: 7,
+      },
+    });
+
+    expect(useQuotaStore.getState().claudeQuota['same-name.json']).toMatchObject({
+      status: 'error',
+      windows: [],
+      planType: null,
+      sourceAuthIndex: 'new-index',
+    });
+    store.clearQuotaCache();
   });
 });

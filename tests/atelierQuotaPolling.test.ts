@@ -109,6 +109,40 @@ describe('Atelier account quota polling', () => {
     ).toEqual([claude('limited.json')]);
   });
 
+  test('keeps an identity-bound first 429 visible while Retry-After skips the next poll', () => {
+    const target = claude('first-failure.json');
+    const first = mergeQuotaPollResult(
+      {},
+      {},
+      [target],
+      {
+        successes: [],
+        failures: [{ name: target.name, statusCode: 429, retryAtMs: 1000 }],
+        aborted: false,
+      },
+      '2026-12-05T00:00:00Z',
+      7
+    );
+    expect(first.quotas[target.name]).toEqual({ weekly: null, short: null, error: true });
+    expect(first.claudeUsage[target.name]).toEqual({
+      payload: null,
+      observedAt: null,
+      authIndex: target.authIndex,
+      connectionRevision: 7,
+    });
+
+    const skipped = mergeQuotaPollResult(
+      first.quotas,
+      first.claudeUsage,
+      [target],
+      { successes: [], failures: [], aborted: false },
+      '2026-12-05T00:05:00Z',
+      7
+    );
+    expect(skipped.quotas[target.name]).toEqual(first.quotas[target.name]);
+    expect(skipped.claudeUsage[target.name]).toEqual(first.claudeUsage[target.name]);
+  });
+
   test('treats malformed successful Claude bodies as failures', async () => {
     for (const body of [null, {}]) {
       const result = await pollAccountQuotas(

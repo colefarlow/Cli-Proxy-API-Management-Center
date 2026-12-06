@@ -67,8 +67,15 @@ export const useQuotaStore = create<QuotaStoreState>((set) => ({
       let retained = next;
       for (const [key, quota] of Object.entries(next)) {
         const previous = state.claudeQuota[key];
+        const hasSourceIdentity =
+          quota.sourceAuthIndex !== undefined || quota.sourceConnectionRevision !== undefined;
+        const sameSourceIdentity =
+          !hasSourceIdentity ||
+          (quota.sourceAuthIndex === previous?.sourceAuthIndex &&
+            quota.sourceConnectionRevision === previous?.sourceConnectionRevision);
         if (
           previous &&
+          sameSourceIdentity &&
           quota !== previous &&
           (quota.status === 'loading' || quota.status === 'error') &&
           !quota.observedAt &&

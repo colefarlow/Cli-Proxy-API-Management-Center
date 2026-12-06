@@ -8,8 +8,8 @@ export interface QuotaPollTarget {
 }
 
 export interface ClaudeUsageObservation {
-  payload: RecordValue;
-  observedAt: string;
+  payload: RecordValue | null;
+  observedAt: string | null;
   authIndex: string;
   connectionRevision: number;
 }
@@ -153,10 +153,19 @@ export function mergeQuotaPollResult(
   });
 
   result.failures.forEach(({ name }) => {
-    if (!targetByName.has(name)) return;
+    const target = targetByName.get(name);
+    if (!target) return;
     quotas[name] = quotas[name]
       ? { ...quotas[name], error: true }
       : { weekly: null, short: null, error: true };
+    if (target.provider === 'claude' && !claudeUsage[name]) {
+      claudeUsage[name] = {
+        payload: null,
+        observedAt: null,
+        authIndex: target.authIndex,
+        connectionRevision,
+      };
+    }
   });
 
   return { quotas, claudeUsage };

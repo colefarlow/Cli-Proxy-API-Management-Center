@@ -22,11 +22,14 @@ export function buildVisibleClaudeQuotaStates(
         ? candidate
         : undefined;
     const failed = quotas[file.name]?.error === true;
-    if (!observation) {
+    if (!observation?.payload) {
       if (failed) {
         states[getQuotaCacheKey(file)] = {
           ...CLAUDE_CONFIG.buildErrorState(t('atelier.quota_unavailable')),
           stale: false,
+          planType: null,
+          sourceAuthIndex: authIndex,
+          sourceConnectionRevision: connectionRevision,
         };
       }
       return;
@@ -34,19 +37,23 @@ export function buildVisibleClaudeQuotaStates(
     const data = buildClaudeQuotaDataFromUsage(
       observation.payload,
       t,
-      observation.observedAt,
+      observation.observedAt ?? undefined,
       null
     );
     if (!data) return;
     const state = CLAUDE_CONFIG.buildSuccessState(data);
-    states[getQuotaCacheKey(file)] = failed
-      ? {
-          ...state,
-          status: 'error',
-          error: t('atelier.quota_unavailable'),
-          stale: true,
-        }
-      : state;
+    states[getQuotaCacheKey(file)] = {
+      ...(failed
+        ? {
+            ...state,
+            status: 'error',
+            error: t('atelier.quota_unavailable'),
+            stale: true,
+          }
+        : state),
+      sourceAuthIndex: authIndex,
+      sourceConnectionRevision: connectionRevision,
+    };
   });
   return states;
 }
@@ -70,9 +77,17 @@ export function mergeClaudeQuotaCardUpdates(
       return;
     }
     if (next === previous) next = { ...previous };
+    const sameSourceIdentity =
+      incoming.sourceAuthIndex === current?.sourceAuthIndex &&
+      incoming.sourceConnectionRevision === current?.sourceConnectionRevision;
+    const currentSourceUnknown =
+      current?.sourceAuthIndex === undefined && current?.sourceConnectionRevision === undefined;
+    const canPreservePlan =
+      sameSourceIdentity ||
+      (currentSourceUnknown && (incoming.status === 'success' || incoming.stale === true));
     next[key] = {
       ...incoming,
-      planType: incoming.planType ?? current?.planType ?? null,
+      planType: incoming.planType ?? (canPreservePlan ? current?.planType : null) ?? null,
     };
   });
   return next;
