@@ -50,6 +50,9 @@ export function AtelierLayout() {
     window.addEventListener('atelier-refresh', handler);
     return () => window.removeEventListener('atelier-refresh', handler);
   }, [refresh]);
+  useEffect(() => {
+    if (location.pathname === '/auth-files') void refresh();
+  }, [location.pathname, refresh]);
   return (
     <SnapshotContext.Provider value={{ ...snapshot, query }}>
       <div className="atelier-app">

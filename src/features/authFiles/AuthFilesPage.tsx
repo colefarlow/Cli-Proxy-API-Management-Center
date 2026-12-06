@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { copyToClipboard } from '@/utils/clipboard';
+import { apiClient } from '@/services/api/client';
 import { getQuotaCacheKey } from '@/utils/quota/identity';
 import {
   QUOTA_PROVIDER_TYPES,
@@ -44,6 +45,11 @@ import { useAuthFilesModels } from '@/features/authFiles/hooks/useAuthFilesModel
 import { useAuthFilesOauth } from '@/features/authFiles/hooks/useAuthFilesOauth';
 import { useAuthFilesPrefixProxyEditor } from '@/features/authFiles/hooks/useAuthFilesPrefixProxyEditor';
 import { useAuthFilesStatusBarCache } from '@/features/authFiles/hooks/useAuthFilesStatusBarCache';
+import { useAtelier } from '@/features/atelier/AtelierContext';
+import {
+  buildVisibleClaudeQuotaStates,
+  mergeClaudeQuotaCardUpdates,
+} from '@/features/atelier/claudeQuotaBridge';
 import {
   isAuthFilesStatusFilterMode,
   isAuthFilesSortMode,
@@ -54,7 +60,7 @@ import {
   type AuthFilesStatusFilterMode,
   type AuthFilesSortMode,
 } from '@/features/authFiles/uiState';
-import { useAuthStore, useNotificationStore, useThemeStore } from '@/stores';
+import { useAuthStore, useNotificationStore, useQuotaStore, useThemeStore } from '@/stores';
 import styles from './AuthFilesPage.module.scss';
 
 const DEFAULT_REGULAR_PAGE_SIZE = 9;
@@ -82,6 +88,8 @@ export function AuthFilesPage() {
   const showNotification = useNotificationStore((state) => state.showNotification);
   const connectionStatus = useAuthStore((state) => state.connectionStatus);
   const resolvedTheme: ResolvedTheme = useThemeStore((state) => state.resolvedTheme);
+  const setClaudeQuota = useQuotaStore((state) => state.setClaudeQuota);
+  const { claudeUsage, connectionRevision, quotas: atelierQuotas } = useAtelier();
   const pageTransitionLayer = usePageTransitionLayer();
   const isCurrentLayer = pageTransitionLayer ? pageTransitionLayer.status === 'current' : true;
   const navigate = useNavigate();
@@ -457,6 +465,31 @@ export function AuthFilesPage() {
   const currentPage = Math.min(page, totalPages);
   const start = (currentPage - 1) * pageSize;
   const pageItems = useMemo(() => sorted.slice(start, start + pageSize), [pageSize, sorted, start]);
+  useEffect(() => {
+    if (loading || compactMode || !isCurrentLayer) return;
+    if (connectionRevision === null) return;
+    const activeConnectionRevision = apiClient.getConnectionRevision();
+    if (connectionRevision !== activeConnectionRevision) return;
+    const updates = buildVisibleClaudeQuotaStates(
+      pageItems,
+      claudeUsage,
+      atelierQuotas,
+      activeConnectionRevision,
+      t
+    );
+    if (Object.keys(updates).length === 0) return;
+    setClaudeQuota((previous) => mergeClaudeQuotaCardUpdates(previous, updates));
+  }, [
+    atelierQuotas,
+    claudeUsage,
+    compactMode,
+    connectionRevision,
+    isCurrentLayer,
+    loading,
+    pageItems,
+    setClaudeQuota,
+    t,
+  ]);
   const selectablePageItems = useMemo(
     () => pageItems.filter((file) => !isRuntimeOnlyAuthFile(file)),
     [pageItems]

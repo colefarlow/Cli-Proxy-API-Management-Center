@@ -205,6 +205,31 @@ export const resolveClaudePlanType = (profile: ClaudeProfileResponse | null): st
   return null;
 };
 
+export const buildClaudeQuotaDataFromUsage = (
+  rawPayload: unknown,
+  t: TFunction,
+  observedAt = new Date().toISOString(),
+  planType: string | null = null
+): ClaudeQuotaData | null => {
+  const payload = parseClaudeUsagePayload(rawPayload);
+  if (!payload) return null;
+  const snapshot = normalizeClaudeUsageSnapshot(payload);
+  if (!snapshot) return null;
+  const dollarWindows = snapshot.dollarWindows;
+  const windows = buildClaudeQuotaWindows(payload, t).filter(
+    (window) =>
+      window.id !== 'cloud-session-credits' ||
+      !dollarWindows.some((balance) => balance.key === 'iguana_necktie')
+  );
+  return {
+    windows,
+    extraUsage: snapshot.extraUsage,
+    dollarWindows,
+    observedAt,
+    planType,
+  };
+};
+
 const fetchClaudeQuota = async (file: AuthFileItem, t: TFunction): Promise<ClaudeQuotaData> => {
   const rawAuthIndex = file['auth_index'] ?? file.authIndex;
   const authIndex = normalizeAuthIndex(rawAuthIndex);
@@ -237,22 +262,6 @@ const fetchClaudeQuota = async (file: AuthFileItem, t: TFunction): Promise<Claud
     throw createStatusError(getApiCallErrorMessage(result), result.statusCode);
   }
 
-  const payload = parseClaudeUsagePayload(result.body ?? result.bodyText);
-  if (!payload) {
-    throw new Error(t('claude_quota.empty_windows'));
-  }
-
-  const snapshot = normalizeClaudeUsageSnapshot(payload);
-  if (!snapshot) {
-    throw new Error(t('claude_quota.empty_windows'));
-  }
-  const dollarWindows = snapshot.dollarWindows;
-  // Full dollar balances get their own amount/reset rows, not a second plan meter.
-  const windows = buildClaudeQuotaWindows(payload, t).filter(
-    (window) =>
-      window.id !== 'cloud-session-credits' ||
-      !dollarWindows.some((balance) => balance.key === 'iguana_necktie')
-  );
   const planType =
     profileResult.status === 'fulfilled' &&
     profileResult.value.statusCode >= 200 &&
@@ -261,14 +270,9 @@ const fetchClaudeQuota = async (file: AuthFileItem, t: TFunction): Promise<Claud
           parseClaudeProfilePayload(profileResult.value.body ?? profileResult.value.bodyText)
         )
       : null;
-
-  return {
-    windows,
-    extraUsage: snapshot.extraUsage,
-    dollarWindows,
-    observedAt: new Date().toISOString(),
-    planType,
-  };
+  const data = buildClaudeQuotaDataFromUsage(result.body ?? result.bodyText, t, undefined, planType);
+  if (!data) throw new Error(t('claude_quota.empty_windows'));
+  return data;
 };
 
 export const CLAUDE_CONFIG: QuotaProviderData<ClaudeQuotaState, ClaudeQuotaData> = {
