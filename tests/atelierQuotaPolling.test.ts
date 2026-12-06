@@ -142,7 +142,12 @@ describe('Atelier layout Claude reader', () => {
     );
     expect(snapshot).not.toContain('useQuotaStore');
     expect(snapshot).toContain('createAtelierClaudeReader');
+    expect(snapshot).toContain('captureQuotaCacheGeneration(file.name)');
+    expect(snapshot).toContain('identityCurrent: () => identityCurrent(file)');
     expect(accounts).toContain('atelierClaudeQuota=');
     expect(quotaHost).toContain('onAtelierClaudeRefresh');
+    expect(quotaHost).toContain(
+      'const quota = usesAtelierClaudeReading ? atelierClaudeQuota : storedQuota;'
+    );
   });
 });

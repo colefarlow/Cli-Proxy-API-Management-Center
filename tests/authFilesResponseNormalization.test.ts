@@ -104,6 +104,51 @@ describe('auth-files response normalization', () => {
     expect(result.files[0]?.email).toBe('fresh@example.com');
   });
 
+  test('never borrows an auth index from a different provider with the same filename', () => {
+    const result = normalizeAuthFilesResponse(
+      responseWithRawFiles([
+        {
+          name: 'shared.json',
+          type: 'claude',
+          source: 'file',
+          path: '/auths/shared.json',
+        },
+        {
+          name: 'shared.json',
+          type: 'codex',
+          source: 'memory',
+          auth_index: 'codex-index',
+        },
+      ])
+    );
+
+    expect(result.files).toHaveLength(2);
+    expect(result.files.find((file) => file.type === 'claude')?.authIndex).toBeNull();
+    expect(result.files.find((file) => file.type === 'codex')?.authIndex).toBe('codex-index');
+  });
+
+  test('inherits one compatible auth index from the same provider', () => {
+    const result = normalizeAuthFilesResponse(
+      responseWithRawFiles([
+        {
+          name: 'shared.json',
+          type: 'claude',
+          source: 'file',
+          path: '/auths/shared.json',
+        },
+        {
+          name: 'shared.json',
+          type: 'claude',
+          source: 'memory',
+          auth_index: 'claude-index',
+        },
+      ])
+    );
+
+    expect(result.files).toHaveLength(1);
+    expect(result.files[0]?.authIndex).toBe('claude-index');
+  });
+
   test('passes account through raw without deriving a camelCase field', () => {
     const result = normalizeAuthFilesResponse(
       responseWithRawFiles([

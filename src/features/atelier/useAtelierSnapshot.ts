@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { authFilesApi } from '@/services/api';
 import { apiClient } from '@/services/api/client';
 import type { AuthFileItem, ClaudeQuotaState } from '@/types';
+import { captureQuotaCacheGeneration } from '@/stores';
 import { isClaudeFile, isDisabledAuthFile } from '@/utils/quota';
 import {
   codexQuota,
@@ -41,13 +42,24 @@ export function useAtelierSnapshot() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const accountsRef = useRef<AuthFileItem[]>([]);
+  const generationsRef = useRef(
+    new Map<string, { cacheGeneration: number; fileGeneration: number }>()
+  );
   const readerRef = useRef(createAtelierClaudeReader());
   const refreshRef = useRef<Promise<void> | null>(null);
 
   const identityCurrent = useCallback((file: AuthFileItem) => {
     const identity = atelierClaudeIdentity(file);
-    return accountsRef.current.some(
+    const listed = accountsRef.current.some(
       (candidate) => isClaudeFile(candidate) && atelierClaudeIdentity(candidate) === identity
+    );
+    const captured = generationsRef.current.get(identity);
+    const current = captureQuotaCacheGeneration(file.name);
+    return Boolean(
+      listed &&
+      captured &&
+      captured.cacheGeneration === current.cacheGeneration &&
+      captured.fileGeneration === (current.fileGenerations[file.name] ?? 0)
     );
   }, []);
 
@@ -118,15 +130,26 @@ export function useAtelierSnapshot() {
     const current = () => revision === apiClient.getConnectionRevision();
     const task = (async () => {
       try {
-        const [files, config, helper] = await Promise.all([
-          authFilesApi.list(),
-          connection.get<RecordValue>('/config'),
-          window.proxyAtelier
-            ? connection.get<HelperStatus>('/atelier/status').catch(() => null)
-            : Promise.resolve(null),
-        ]);
+        const configRequest = connection.get<RecordValue>('/config');
+        const helperRequest = window.proxyAtelier
+          ? connection.get<HelperStatus>('/atelier/status')
+          : Promise.resolve(null);
+        const files = await authFilesApi.list();
         if (!current()) return;
         accountsRef.current = files.files;
+        generationsRef.current = new Map(
+          files.files.map((file) => {
+            const generation = captureQuotaCacheGeneration(file.name);
+            return [
+              atelierClaudeIdentity(file),
+              {
+                cacheGeneration: generation.cacheGeneration,
+                fileGeneration: generation.fileGenerations[file.name] ?? 0,
+              },
+            ];
+          })
+        );
+        setSnapshot((currentSnapshot) => ({ ...currentSnapshot, accounts: files.files }));
         const claudeFiles = files.files.filter(
           (file) => isClaudeFile(file) && !isDisabledAuthFile(file)
         );
@@ -140,6 +163,14 @@ export function useAtelierSnapshot() {
             codexFiles.map(async (file) => {
               try {
                 if (!current() || !accountsRef.current.includes(file)) return;
+                const generation = captureQuotaCacheGeneration(file.name);
+                const captured = generationsRef.current.get(atelierClaudeIdentity(file));
+                if (
+                  !captured ||
+                  captured.cacheGeneration !== generation.cacheGeneration ||
+                  captured.fileGeneration !== (generation.fileGenerations[file.name] ?? 0)
+                )
+                  return;
                 const result = await connection.post<RecordValue>('/requests/api-call', {
                   auth_index: String(file.authIndex),
                   method: 'GET',
@@ -147,6 +178,12 @@ export function useAtelierSnapshot() {
                   header: { Authorization: 'Bearer $TOKEN$', Accept: 'application/json' },
                 });
                 if (!current() || !accountsRef.current.includes(file)) return;
+                const completedGeneration = captureQuotaCacheGeneration(file.name);
+                if (
+                  captured.cacheGeneration !== completedGeneration.cacheGeneration ||
+                  captured.fileGeneration !== (completedGeneration.fileGenerations[file.name] ?? 0)
+                )
+                  return;
                 if (result.status_code !== 200) throw new Error('quota unavailable');
                 const payload = record(
                   typeof result.body === 'string' ? JSON.parse(result.body) : result.body
@@ -162,15 +199,20 @@ export function useAtelierSnapshot() {
           ),
         ]);
         if (!current()) return;
+        const [configResult, helperResult] = await Promise.allSettled([
+          configRequest,
+          helperRequest,
+        ]);
+        if (!current()) return;
         setSnapshot((currentSnapshot) => ({
           ...currentSnapshot,
           accounts: files.files,
-          config,
+          config: configResult.status === 'fulfilled' ? configResult.value : currentSnapshot.config,
           quotas: { ...currentSnapshot.quotas, ...codexQuotas },
-          helper,
+          helper: helperResult.status === 'fulfilled' ? helperResult.value : currentSnapshot.helper,
           observedAt: new Date(),
         }));
-        setError(false);
+        setError(configResult.status === 'rejected');
       } catch {
         if (current()) setError(true);
       } finally {

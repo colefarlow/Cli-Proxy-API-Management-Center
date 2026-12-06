@@ -58,7 +58,8 @@ export function AuthFileQuotaSection(props: AuthFileQuotaSectionProps) {
     if (quotaType === 'xai') return state.xaiQuota[cacheKey] as QuotaCardState | undefined;
     return assertNever(quotaType);
   });
-  const quota = quotaType === 'claude' && atelierClaudeQuota ? atelierClaudeQuota : storedQuota;
+  const usesAtelierClaudeReading = quotaType === 'claude' && Boolean(onAtelierClaudeRefresh);
+  const quota = usesAtelierClaudeReading ? atelierClaudeQuota : storedQuota;
   const retainedClaudeUsage =
     quotaType === 'claude' && hasClaudeUsageData(quota as ClaudeQuotaState | undefined);
 

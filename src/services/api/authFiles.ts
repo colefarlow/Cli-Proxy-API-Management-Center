@@ -8,7 +8,6 @@ import { isRecord } from '@/utils/helpers';
 import type { AuthFilesResponse } from '@/types/authFile';
 import type { OAuthModelAliasEntry } from '@/types';
 import { normalizeOAuthProviderKey } from '@/utils/providerKeys';
-import { getQuotaCacheKey } from '@/utils/quota/identity';
 import {
   normalizeRecentRequestAuthIndex,
   normalizeRecentRequestBuckets,
@@ -319,15 +318,32 @@ export const normalizeAuthFilesResponse = (
   const files = Array.isArray(payload?.files) ? payload.files : [];
   const grouped = new Map<string, AuthFileEntry[]>();
 
+  const groupBase = (entry: AuthFileEntry, name: string): string => {
+    const provider = normalizeOAuthProviderKey(
+      readTextField(entry, 'provider') || readTextField(entry, 'type')
+    );
+    return `${provider}\0${name}`;
+  };
+  const indexesByBase = new Map<string, Set<string>>();
   files.forEach((entry) => {
     const name = readTextField(entry, 'name');
-    const key = name
-      ? getQuotaCacheKey({
-          ...entry,
-          name,
-          authIndex: normalizeRecentRequestAuthIndex(entry['auth_index'] ?? entry.authIndex),
-        })
-      : JSON.stringify(entry);
+    if (!name) return;
+    const index = normalizeRecentRequestAuthIndex(entry['auth_index'] ?? entry.authIndex);
+    if (!index) return;
+    const base = groupBase(entry, name);
+    const indexes = indexesByBase.get(base) ?? new Set<string>();
+    indexes.add(index);
+    indexesByBase.set(base, indexes);
+  });
+
+  files.forEach((entry) => {
+    const name = readTextField(entry, 'name');
+    const index = normalizeRecentRequestAuthIndex(entry['auth_index'] ?? entry.authIndex);
+    const base = name ? groupBase(entry, name) : '';
+    const compatibleIndexes = base ? indexesByBase.get(base) : undefined;
+    const inheritedIndex =
+      !index && compatibleIndexes?.size === 1 ? Array.from(compatibleIndexes)[0] : '';
+    const key = name ? `${base}\0${index || inheritedIndex}` : JSON.stringify(entry);
     const bucket = grouped.get(key);
     if (bucket) {
       bucket.push(entry);
