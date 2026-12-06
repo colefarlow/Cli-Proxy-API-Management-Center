@@ -32,6 +32,7 @@ import {
   isDisabledAuthFile,
 } from '@/utils/quota';
 import { normalizeAuthIndex } from '@/utils/authIndex';
+import { nextQuotaObservationSequence } from '@/utils/quota/observationSequence';
 import type { QuotaProviderData } from '../types';
 
 export type ClaudeQuotaData = {
@@ -40,6 +41,7 @@ export type ClaudeQuotaData = {
   planType?: string | null;
   dollarWindows: ClaudeDollarWindow[];
   observedAt: string;
+  observedSequence: number;
 };
 
 export const hasClaudeUsageData = (quota?: ClaudeQuotaState): boolean =>
@@ -209,7 +211,8 @@ export const buildClaudeQuotaDataFromUsage = (
   rawPayload: unknown,
   t: TFunction,
   observedAt = new Date().toISOString(),
-  planType: string | null = null
+  planType: string | null = null,
+  observedSequence = nextQuotaObservationSequence()
 ): ClaudeQuotaData | null => {
   const payload = parseClaudeUsagePayload(rawPayload);
   if (!payload) return null;
@@ -226,6 +229,7 @@ export const buildClaudeQuotaDataFromUsage = (
     extraUsage: snapshot.extraUsage,
     dollarWindows,
     observedAt,
+    observedSequence,
     planType,
   };
 };
@@ -257,6 +261,7 @@ const fetchClaudeQuota = async (file: AuthFileItem, t: TFunction): Promise<Claud
 
   const result = await usageRequest;
   const observedAt = new Date().toISOString();
+  const observedSequence = nextQuotaObservationSequence();
 
   if (result.statusCode < 200 || result.statusCode >= 300) {
     throw createStatusError(getApiCallErrorMessage(result), result.statusCode);
@@ -275,7 +280,8 @@ const fetchClaudeQuota = async (file: AuthFileItem, t: TFunction): Promise<Claud
     result.body ?? result.bodyText,
     t,
     observedAt,
-    planType
+    planType,
+    observedSequence
   );
   if (!data) throw new Error(t('claude_quota.empty_windows'));
   return data;
@@ -296,6 +302,7 @@ export const CLAUDE_CONFIG: QuotaProviderData<ClaudeQuotaState, ClaudeQuotaData>
     planType: data.planType,
     dollarWindows: data.dollarWindows,
     observedAt: data.observedAt,
+    observedSequence: data.observedSequence,
     stale: false,
   }),
   buildErrorState: (message, status) => ({

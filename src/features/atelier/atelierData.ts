@@ -18,8 +18,11 @@ export interface AccountQuota {
   authIndex: string;
   connectionRevision: number;
   fileGeneration: number;
+  credentialIdentity: string;
   checkedAt: string;
+  checkedSequence: number;
   observedAt: string | null;
+  observedSequence: number | null;
 }
 export interface HelperStatus {
   enabled: boolean;

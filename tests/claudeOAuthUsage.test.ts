@@ -218,6 +218,32 @@ describe('Claude quota usage reads', () => {
     });
   });
 
+  test('timestamps usage before a slow profile response completes', async () => {
+    let resolveProfile: ((value: ApiCallResult) => void) | undefined;
+    apiCallApi.request = async (request) => {
+      if (request.authIndex === 'slow-profile' && request.url === CLAUDE_PROFILE_URL) {
+        return new Promise<ApiCallResult>((resolve) => {
+          resolveProfile = resolve;
+        });
+      }
+      return request.url === CLAUDE_USAGE_URL
+        ? result(200, fixture)
+        : result(200, { account: { has_claude_max: true } });
+    };
+
+    const slow = CLAUDE_CONFIG.fetchQuota({ ...file, authIndex: 'slow-profile' }, translations.t);
+    while (!resolveProfile) await Promise.resolve();
+    const later = await CLAUDE_CONFIG.fetchQuota(
+      { ...file, name: 'later.json', authIndex: 'later' },
+      translations.t
+    );
+    resolveProfile(result(200, { account: { has_claude_max: true } }));
+    const earlierUsage = await slow;
+
+    expect(earlierUsage.observedSequence).toBeLessThan(later.observedSequence);
+    expect(Date.parse(earlierUsage.observedAt)).toBeLessThanOrEqual(Date.parse(later.observedAt));
+  });
+
   test('keeps dollar-balance recovery after the fixture plan windows have expired', async () => {
     apiCallApi.request = async (request) =>
       request.url === CLAUDE_USAGE_URL ? result(200, fixture) : result(200, null);

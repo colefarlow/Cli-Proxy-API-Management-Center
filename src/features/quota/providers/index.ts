@@ -83,11 +83,16 @@ export const stampQuotaCardState = (
   file: AuthFileItem,
   generation: QuotaCacheGeneration,
   connectionRevision: number,
-  checkedAt?: string
+  checkedAt?: string,
+  checkedSequence?: number
 ): QuotaCardState =>
   adapter.type === 'claude'
     ? stampClaudeQuotaState(
-        { ...(state as ClaudeQuotaState), ...(checkedAt ? { checkedAt } : {}) },
+        {
+          ...(state as ClaudeQuotaState),
+          ...(checkedAt ? { checkedAt } : {}),
+          ...(checkedSequence !== undefined ? { checkedSequence } : {}),
+        },
         file,
         generation,
         connectionRevision

@@ -6,17 +6,20 @@ import {
   type RecordValue,
 } from './atelierData';
 import { normalizeClaudeUsageSnapshot } from '@/services/api/claudeUsage';
+import { nextQuotaObservationSequence } from '@/utils/quota/observationSequence';
 
 export interface QuotaPollTarget {
   name: string;
   provider: 'claude' | 'codex';
   authIndex: string;
   fileGeneration: number;
+  credentialIdentity: string;
 }
 
 export interface QuotaPollSuccess extends QuotaPollTarget {
   payload: RecordValue;
   observedAt: string;
+  observedSequence: number;
 }
 
 export interface QuotaPollResult {
@@ -26,9 +29,11 @@ export interface QuotaPollResult {
     authIndex: string;
     provider: 'claude' | 'codex';
     fileGeneration: number;
+    credentialIdentity: string;
     statusCode?: number;
     retryAtMs?: number;
     checkedAt: string;
+    checkedSequence: number;
   }[];
   aborted: boolean;
 }
@@ -70,8 +75,9 @@ export const readyQuotaPollTargets = (
 ): QuotaPollTarget[] =>
   targets.filter((target) => (retryAtByTarget[quotaTargetKey(target)] ?? 0) <= now);
 
-export const quotaTargetKey = (target: Pick<QuotaPollTarget, 'provider' | 'authIndex'>): string =>
-  `${target.provider}\0${target.authIndex}`;
+export const quotaTargetKey = (
+  target: Pick<QuotaPollTarget, 'provider' | 'authIndex' | 'credentialIdentity'>
+): string => `${target.provider}\0${target.authIndex}\0${target.credentialIdentity}`;
 
 export async function pollAccountQuotas(
   targets: QuotaPollTarget[],
@@ -96,6 +102,7 @@ export async function pollAccountQuotas(
       if (!isCurrent()) return { successes, failures, aborted: true };
       const checkedAtMs = (options.now ?? Date.now)();
       const checkedAt = new Date(checkedAtMs).toISOString();
+      const checkedSequence = nextQuotaObservationSequence();
       if (response.statusCode === 200) {
         const parsed =
           typeof response.body === 'string' ? JSON.parse(response.body) : response.body;
@@ -105,9 +112,15 @@ export async function pollAccountQuotas(
             ...target,
             statusCode: response.statusCode,
             checkedAt,
+            checkedSequence,
           });
         } else {
-          successes.push({ ...target, payload, observedAt: checkedAt });
+          successes.push({
+            ...target,
+            payload,
+            observedAt: checkedAt,
+            observedSequence: checkedSequence,
+          });
         }
       } else if (response.statusCode === 429) {
         const retryAt =
@@ -117,18 +130,21 @@ export async function pollAccountQuotas(
           statusCode: response.statusCode,
           retryAtMs: retryAt,
           checkedAt,
+          checkedSequence,
         });
       } else {
         failures.push({
           ...target,
           statusCode: response.statusCode,
           checkedAt,
+          checkedSequence,
         });
       }
     } catch {
       failures.push({
         ...target,
         checkedAt: new Date((options.now ?? Date.now)()).toISOString(),
+        checkedSequence: nextQuotaObservationSequence(),
       });
     }
   }
@@ -152,14 +168,23 @@ export function mergeQuotaPollResult(
       previous?.provider === target.provider &&
       previous.authIndex === target.authIndex &&
       previous.connectionRevision === connectionRevision &&
-      previous.fileGeneration === target.fileGeneration
+      previous.fileGeneration === target.fileGeneration &&
+      previous.credentialIdentity === target.credentialIdentity
     ) {
       quotas[key] = previous;
     }
   });
 
   result.successes.forEach((success) => {
-    const { provider, authIndex, payload, observedAt, fileGeneration } = success;
+    const {
+      provider,
+      authIndex,
+      payload,
+      observedAt,
+      observedSequence,
+      fileGeneration,
+      credentialIdentity,
+    } = success;
     const rate = record(payload.rate_limit);
     quotas[quotaTargetKey(success)] = {
       ...(provider === 'claude'
@@ -170,8 +195,11 @@ export function mergeQuotaPollResult(
       authIndex,
       connectionRevision,
       fileGeneration,
+      credentialIdentity,
       checkedAt: observedAt,
+      checkedSequence: observedSequence,
       observedAt,
+      observedSequence,
     };
   });
 
@@ -180,7 +208,12 @@ export function mergeQuotaPollResult(
     if (!target) return;
     const key = quotaTargetKey(target);
     quotas[key] = quotas[key]
-      ? { ...quotas[key], error: true, checkedAt: failure.checkedAt }
+      ? {
+          ...quotas[key],
+          error: true,
+          checkedAt: failure.checkedAt,
+          checkedSequence: failure.checkedSequence,
+        }
       : {
           weekly: null,
           short: null,
@@ -189,8 +222,11 @@ export function mergeQuotaPollResult(
           authIndex: target.authIndex,
           connectionRevision,
           fileGeneration: target.fileGeneration,
+          credentialIdentity: target.credentialIdentity,
           checkedAt: failure.checkedAt,
+          checkedSequence: failure.checkedSequence,
           observedAt: null,
+          observedSequence: null,
         };
   });
 

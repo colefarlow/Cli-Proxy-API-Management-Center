@@ -14,6 +14,16 @@ export function getQuotaCacheKey(file: AuthFileItem): string {
   return `${file.name}${QUOTA_IDENTITY_SEPARATOR}${authIndex ?? ''}`;
 }
 
+/** Safe account metadata used to prevent same-file credential replacements from sharing quota. */
+export function getQuotaSourceIdentity(file: AuthFileItem): string {
+  const provider = String(file.provider ?? file.type ?? '')
+    .trim()
+    .toLowerCase();
+  const email = typeof file.email === 'string' ? file.email.trim().toLowerCase() : '';
+  const projectId = typeof file.projectId === 'string' ? file.projectId.trim() : '';
+  return `${provider}${QUOTA_IDENTITY_SEPARATOR}${email}${QUOTA_IDENTITY_SEPARATOR}${projectId}`;
+}
+
 /** Disambiguate same-name cards without ever falling back to account (a secret). */
 export function getQuotaDisplayName(file: AuthFileItem): string {
   if (!isDevinFile(file) && !isPluginQuotaFile(file)) return file.name;

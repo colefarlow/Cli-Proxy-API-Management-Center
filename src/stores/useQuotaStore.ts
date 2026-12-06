@@ -3,7 +3,7 @@
  */
 
 import { create } from 'zustand';
-import { getQuotaCacheFileName } from '@/utils/quota/identity';
+import { getQuotaCacheFileName, getQuotaSourceIdentity } from '@/utils/quota/identity';
 import type {
   AuthFileItem,
   AntigravityQuotaState,
@@ -27,10 +27,23 @@ const instant = (value?: string | null): number => {
   return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
 };
 
+const compareQuotaOrder = (
+  leftSequence: number | null | undefined,
+  leftTime: string | null | undefined,
+  rightSequence: number | null | undefined,
+  rightTime: string | null | undefined
+): number => {
+  if (typeof leftSequence === 'number' && typeof rightSequence === 'number') {
+    return leftSequence - rightSequence;
+  }
+  return instant(leftTime) - instant(rightTime);
+};
+
 const sameClaudeSource = (left: ClaudeQuotaState, right: ClaudeQuotaState): boolean =>
   left.sourceAuthIndex === right.sourceAuthIndex &&
   left.sourceConnectionRevision === right.sourceConnectionRevision &&
-  left.sourceFileGeneration === right.sourceFileGeneration;
+  left.sourceFileGeneration === right.sourceFileGeneration &&
+  left.sourceCredentialIdentity === right.sourceCredentialIdentity;
 
 const withPlan = (state: ClaudeQuotaState, candidate: ClaudeQuotaState): ClaudeQuotaState =>
   state.planType || !candidate.planType ? state : { ...state, planType: candidate.planType };
@@ -42,11 +55,6 @@ export const mergeClaudeQuotaState = (
   if (previous === incoming) return previous;
   if (!previous || !sameClaudeSource(previous, incoming)) return incoming;
 
-  const previousChecked = instant(previous.checkedAt ?? previous.observedAt);
-  const incomingChecked = instant(incoming.checkedAt ?? incoming.observedAt);
-  const previousObserved = instant(previous.observedAt);
-  const incomingObserved = instant(incoming.observedAt);
-
   if (incoming.status === 'loading') {
     return {
       ...incoming,
@@ -54,34 +62,55 @@ export const mergeClaudeQuotaState = (
       extraUsage: previous.extraUsage,
       dollarWindows: previous.dollarWindows,
       observedAt: previous.observedAt,
+      observedSequence: previous.observedSequence,
+      checkedAt: previous.checkedAt,
+      checkedSequence: previous.checkedSequence,
       planType: previous.planType,
       stale: previous.stale,
     };
   }
 
   if (incoming.status === 'success') {
+    const previousOrder =
+      previous.status === 'error' || previous.status === 'loading'
+        ? compareQuotaOrder(
+            previous.checkedSequence,
+            previous.checkedAt ?? previous.observedAt,
+            incoming.observedSequence,
+            incoming.observedAt
+          )
+        : compareQuotaOrder(
+            previous.observedSequence,
+            previous.observedAt,
+            incoming.observedSequence,
+            incoming.observedAt
+          );
     if (
-      (incoming.checkedAt || incoming.observedAt) &&
-      (previousChecked > incomingChecked || previousObserved > incomingObserved)
-    ) {
-      return withPlan(previous, incoming);
-    }
-    if (
-      previous.status === 'error' &&
-      previous.checkedAt !== undefined &&
-      previousObserved === incomingObserved &&
-      previousChecked >= incomingChecked
+      previousOrder > 0 ||
+      (previousOrder === 0 && previous.status === 'error' && previous.checkedSequence !== undefined)
     ) {
       return withPlan(previous, incoming);
     }
     const planType = incoming.planType ?? previous.planType;
-    return incoming.planType !== undefined || planType === undefined
-      ? incoming
-      : { ...incoming, planType };
+    return incoming.planType === planType ? incoming : { ...incoming, planType };
   }
 
   if (incoming.status === 'error') {
-    if ((incoming.checkedAt || incoming.observedAt) && previousChecked > incomingChecked) {
+    const previousSequence =
+      previous.status === 'error' ? previous.checkedSequence : previous.observedSequence;
+    const previousTime =
+      previous.status === 'error'
+        ? (previous.checkedAt ?? previous.observedAt)
+        : previous.observedAt;
+    if (
+      (incoming.checkedSequence !== undefined || incoming.checkedAt || incoming.observedAt) &&
+      compareQuotaOrder(
+        previousSequence,
+        previousTime,
+        incoming.checkedSequence,
+        incoming.checkedAt ?? incoming.observedAt
+      ) > 0
+    ) {
       return previous;
     }
     if (
@@ -96,6 +125,7 @@ export const mergeClaudeQuotaState = (
         extraUsage: previous.extraUsage,
         dollarWindows: previous.dollarWindows,
         observedAt: previous.observedAt,
+        observedSequence: previous.observedSequence,
         planType: previous.planType,
         stale: true,
       };
@@ -107,20 +137,25 @@ export const mergeClaudeQuotaState = (
 
 export const stampClaudeQuotaState = (
   state: ClaudeQuotaState,
-  file: Pick<AuthFileItem, 'name' | 'authIndex'>,
+  file: Pick<AuthFileItem, 'name' | 'authIndex' | 'provider' | 'type' | 'email' | 'projectId'>,
   generation: QuotaCacheGeneration,
-  connectionRevision: number
+  connectionRevision: number,
+  sourceCredentialIdentity = getQuotaSourceIdentity(file)
 ): ClaudeQuotaState => ({
   ...state,
-  checkedAt: state.checkedAt ?? state.observedAt ?? new Date().toISOString(),
+  checkedAt:
+    state.status === 'loading'
+      ? state.checkedAt
+      : (state.checkedAt ?? state.observedAt ?? new Date().toISOString()),
   sourceAuthIndex: typeof file.authIndex === 'string' ? file.authIndex : '',
   sourceConnectionRevision: connectionRevision,
   sourceFileGeneration: generation.fileGenerations[file.name] ?? 0,
+  sourceCredentialIdentity,
 });
 
 export const isClaudeQuotaStateCurrent = (
   state: ClaudeQuotaState | undefined,
-  file: Pick<AuthFileItem, 'name' | 'authIndex'>,
+  file: Pick<AuthFileItem, 'name' | 'authIndex' | 'provider' | 'type' | 'email' | 'projectId'>,
   generation: QuotaCacheGeneration,
   connectionRevision: number
 ): boolean => {
@@ -128,14 +163,16 @@ export const isClaudeQuotaStateCurrent = (
   if (
     state.sourceAuthIndex === undefined &&
     state.sourceConnectionRevision === undefined &&
-    state.sourceFileGeneration === undefined
+    state.sourceFileGeneration === undefined &&
+    state.sourceCredentialIdentity === undefined
   ) {
     return true;
   }
   return (
     state.sourceAuthIndex === (typeof file.authIndex === 'string' ? file.authIndex : '') &&
     state.sourceConnectionRevision === connectionRevision &&
-    state.sourceFileGeneration === (generation.fileGenerations[file.name] ?? 0)
+    state.sourceFileGeneration === (generation.fileGenerations[file.name] ?? 0) &&
+    state.sourceCredentialIdentity === getQuotaSourceIdentity(file)
   );
 };
 

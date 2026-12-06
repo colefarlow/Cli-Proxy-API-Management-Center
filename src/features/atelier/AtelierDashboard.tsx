@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Glyph } from './Glyph';
 import { useAtelier } from './AtelierContext';
 import { quotaTargetKey } from './quotaPolling';
+import { getQuotaSourceIdentity } from '@/utils/quota/identity';
 import { accountIdentity, useAccountNames } from './accountNames';
 import { RenameAccountButton } from './RenameAccountButton';
 import { summarizeAccounts, type QuotaWindow } from './atelierData';
@@ -72,6 +73,7 @@ export function AtelierDashboard() {
           quotaTargetKey({
             provider: 'claude',
             authIndex: typeof account.authIndex === 'string' ? account.authIndex : '',
+            credentialIdentity: getQuotaSourceIdentity(account),
           })
         ]?.weekly?.remaining
     )
@@ -147,6 +149,7 @@ export function AtelierDashboard() {
                     quotaTargetKey({
                       provider: kind,
                       authIndex: typeof account.authIndex === 'string' ? account.authIndex : '',
+                      credentialIdentity: getQuotaSourceIdentity(account),
                     })
                   ]
                 : undefined;

@@ -14,6 +14,7 @@ import { captureQuotaCacheGeneration, commitIfQuotaCacheCurrent } from '@/stores
 import { getStatusFromError } from '@/utils/quota';
 import { getQuotaCacheKey } from '@/utils/quota/identity';
 import { apiClient } from '@/services/api/client';
+import { nextQuotaObservationSequence } from '@/utils/quota/observationSequence';
 import type { AuthFileItem } from '@/types';
 import type { QuotaFileEntry } from '../logic';
 import {
@@ -33,6 +34,8 @@ interface BatchFetchResult {
   data?: unknown;
   error?: string;
   errorStatus?: number;
+  checkedAt?: string;
+  checkedSequence?: number;
 }
 
 export function useQuotaBatchLoader() {
@@ -73,8 +76,7 @@ export function useQuotaBatchLoader() {
                     adapter.buildLoadingState(),
                     file,
                     cacheGeneration,
-                    connectionRevision,
-                    new Date().toISOString()
+                    connectionRevision
                   );
                 });
                 return nextState;
@@ -89,6 +91,8 @@ export function useQuotaBatchLoader() {
                   return { file, name: file.name, cacheKey, status: 'success', data };
                 } catch (err: unknown) {
                   const message = err instanceof Error ? err.message : t('common.unknown_error');
+                  const checkedAt = new Date().toISOString();
+                  const checkedSequence = nextQuotaObservationSequence();
                   return {
                     file,
                     name: file.name,
@@ -96,6 +100,8 @@ export function useQuotaBatchLoader() {
                     status: 'error',
                     error: message,
                     errorStatus: getStatusFromError(err),
+                    checkedAt,
+                    checkedSequence,
                   };
                 }
               })
@@ -128,7 +134,8 @@ export function useQuotaBatchLoader() {
                             result.file,
                             cacheGeneration,
                             connectionRevision,
-                            new Date().toISOString()
+                            result.checkedAt,
+                            result.checkedSequence
                           );
                     committedStates.set(result.cacheKey, nextState[result.cacheKey]);
                   },

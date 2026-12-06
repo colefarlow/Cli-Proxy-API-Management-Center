@@ -15,6 +15,7 @@ import type { AuthFileItem } from '@/types';
 import { getStatusFromError } from '@/utils/quota';
 import { getQuotaCacheKey } from '@/utils/quota/identity';
 import { apiClient } from '@/services/api/client';
+import { nextQuotaObservationSequence } from '@/utils/quota/observationSequence';
 import { enrichQuotaInBackground } from '../quotaEnrichment';
 import {
   getQuotaMap,
@@ -50,8 +51,7 @@ export function useQuotaActions(disableControls: boolean) {
           adapter.buildLoadingState(),
           file,
           cacheGeneration,
-          connectionRevision,
-          new Date().toISOString()
+          connectionRevision
         ),
       }));
 
@@ -75,6 +75,8 @@ export function useQuotaActions(disableControls: boolean) {
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : t('common.unknown_error');
         const status = getStatusFromError(err);
+        const checkedAt = new Date().toISOString();
+        const checkedSequence = nextQuotaObservationSequence();
         commitIfQuotaCacheCurrent(cacheGeneration, () => {
           setQuota((prev) => ({
             ...prev,
@@ -84,7 +86,8 @@ export function useQuotaActions(disableControls: boolean) {
               file,
               cacheGeneration,
               connectionRevision,
-              new Date().toISOString()
+              checkedAt,
+              checkedSequence
             ),
           }));
           showNotification(

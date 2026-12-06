@@ -11,6 +11,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { authFilesApi } from '@/services/api';
+import { apiClient } from '@/services/api/client';
 import { Button } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { IconSearch, IconX } from '@/components/ui/icons';
@@ -19,8 +20,14 @@ import { Skeleton } from '@/components/ui/Skeleton';
 import { useHeaderRefresh } from '@/hooks/useHeaderRefresh';
 import { useNow } from '@/hooks/useNow';
 import { useRevealGroup } from '@/hooks/motion';
-import { useAuthStore, useQuotaStore, useThemeStore } from '@/stores';
-import type { AuthFileItem, ResolvedTheme } from '@/types';
+import {
+  captureQuotaCacheGeneration,
+  isClaudeQuotaStateCurrent,
+  useAuthStore,
+  useQuotaStore,
+  useThemeStore,
+} from '@/stores';
+import type { AuthFileItem, ClaudeQuotaState, ResolvedTheme } from '@/types';
 import { getQuotaCacheKey } from '@/utils/quota/identity';
 import { ProviderTabs } from '@/features/authFiles/components/ProviderTabs';
 import { QuotaHeader } from './components/QuotaHeader';
@@ -160,8 +167,18 @@ export function QuotaPage() {
   );
 
   const getQuota = useCallback(
-    (entry: QuotaFileEntry): QuotaCardState | undefined =>
-      quotaByType[entry.type][getQuotaCacheKey(entry.file)],
+    (entry: QuotaFileEntry): QuotaCardState | undefined => {
+      const quota = quotaByType[entry.type][getQuotaCacheKey(entry.file)];
+      if (entry.type !== 'claude') return quota;
+      return isClaudeQuotaStateCurrent(
+        quota as ClaudeQuotaState | undefined,
+        entry.file,
+        captureQuotaCacheGeneration(entry.file.name),
+        apiClient.getConnectionRevision()
+      )
+        ? quota
+        : undefined;
+    },
     [quotaByType]
   );
 
@@ -220,12 +237,12 @@ export function QuotaPage() {
     let loaded = 0;
     let attention = 0;
     entries.forEach((entry) => {
-      const status = quotaByType[entry.type][getQuotaCacheKey(entry.file)]?.status;
+      const status = getQuota(entry)?.status;
       if (status === 'success') loaded += 1;
       else if (status === 'error') attention += 1;
     });
     return { loadedCount: loaded, attentionCount: attention };
-  }, [entries, quotaByType]);
+  }, [entries, getQuota]);
 
   // 剪枝：文件列表落定后，各 provider 缓存只保留仍存在的凭证
   useEffect(() => {

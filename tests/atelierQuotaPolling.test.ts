@@ -13,6 +13,7 @@ const claude = (name: string): QuotaPollTarget => ({
   provider: 'claude',
   authIndex: `${name}-index`,
   fileGeneration: 0,
+  credentialIdentity: 'claude\0current@example.test\0',
 });
 const ok = (utilization = 25) => ({
   statusCode: 200,
@@ -215,6 +216,7 @@ describe('Atelier account quota polling', () => {
         authIndex: kept.authIndex,
         connectionRevision: 7,
         fileGeneration: 0,
+        credentialIdentity: kept.credentialIdentity,
         checkedAt: '2026-12-05T00:00:00Z',
         observedAt: '2026-12-05T00:00:00Z',
       },
@@ -226,6 +228,7 @@ describe('Atelier account quota polling', () => {
         authIndex: removed.authIndex,
         connectionRevision: 7,
         fileGeneration: 0,
+        credentialIdentity: removed.credentialIdentity,
         checkedAt: '2026-12-05T00:00:00Z',
         observedAt: '2026-12-05T00:00:00Z',
       },
@@ -267,10 +270,24 @@ describe('Atelier account quota polling', () => {
       'utf8'
     );
     const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    const quotaPage = readFileSync(
+      new URL('../src/features/quota/QuotaPage.tsx', import.meta.url),
+      'utf8'
+    );
+    const batchLoader = readFileSync(
+      new URL('../src/features/quota/hooks/useQuotaBatchLoader.ts', import.meta.url),
+      'utf8'
+    );
     expect(accounts).not.toContain('useAtelier');
     expect(snapshot).not.toContain('fileByName');
     expect(snapshot).toContain('auth_index: target.authIndex');
     expect(app).toContain('const snapshot = useAtelierSnapshot()');
     expect(app).toContain('<MainLayout snapshot={snapshot} />');
+    expect(quotaPage).toContain('isClaudeQuotaStateCurrent');
+    expect(quotaPage).toContain('const status = getQuota(entry)?.status');
+    expect(batchLoader).toContain('const checkedAt = new Date().toISOString()');
+    expect(batchLoader).toContain('const checkedSequence = nextQuotaObservationSequence()');
+    expect(batchLoader).toContain('result.checkedAt');
+    expect(batchLoader).toContain('result.checkedSequence');
   });
 });

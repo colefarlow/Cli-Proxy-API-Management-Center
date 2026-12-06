@@ -6,7 +6,13 @@ import {
 } from '@/stores/useQuotaStore';
 import type { ClaudeQuotaState } from '@/types';
 
-const file = { name: 'claude.json', type: 'claude', authIndex: 'claude-index' };
+const file = {
+  name: 'claude.json',
+  type: 'claude',
+  provider: 'claude',
+  authIndex: 'claude-index',
+  email: 'current@example.test',
+};
 const source = {
   cacheGeneration: 2,
   fileGenerations: { 'claude.json': 4 },
@@ -44,6 +50,9 @@ describe('Claude quota state ordering', () => {
       )
     ).toBe(false);
     expect(isClaudeQuotaStateCurrent(state, file, source, 8)).toBe(false);
+    expect(
+      isClaudeQuotaStateCurrent(state, { ...file, email: 'replacement@example.test' }, source, 7)
+    ).toBe(false);
   });
 
   test('newer usage wins while an older slow manual result can still add its plan', () => {
@@ -85,6 +94,74 @@ describe('Claude quota state ordering', () => {
     const stale = mergeClaudeQuotaState(lastGood, failed);
     expect(stale).toMatchObject({ status: 'error', stale: true });
     expect(mergeClaudeQuotaState(stale, lastGood)).toEqual(stale);
+  });
+
+  test('response sequence breaks equal-clock ties and loading never outranks a response', () => {
+    const observedAt = '2026-12-05T00:00:10Z';
+    const delayedPoll = stampClaudeQuotaState(
+      { ...success(10, observedAt), observedSequence: 10, checkedSequence: 10 },
+      file,
+      source,
+      7
+    );
+    const newerManual = stampClaudeQuotaState(
+      { ...success(20, observedAt), observedSequence: 11, checkedSequence: 11 },
+      file,
+      source,
+      7
+    );
+    expect(mergeClaudeQuotaState(newerManual, delayedPoll)).toBe(newerManual);
+
+    const failed = stampClaudeQuotaState(
+      {
+        status: 'error',
+        windows: [],
+        error: 'failed',
+        checkedAt: observedAt,
+        checkedSequence: 12,
+      },
+      file,
+      source,
+      7
+    );
+    expect(mergeClaudeQuotaState(failed, delayedPoll)).toBe(failed);
+
+    const loading = stampClaudeQuotaState(
+      { status: 'loading', windows: [], checkedAt: observedAt },
+      file,
+      source,
+      7
+    );
+    const loadingWithOldData = mergeClaudeQuotaState(delayedPoll, loading);
+    const confirmedDuringLoad = stampClaudeQuotaState(
+      {
+        ...success(30, observedAt),
+        observedSequence: 11,
+        checkedSequence: 11,
+      },
+      file,
+      source,
+      7
+    );
+    expect(mergeClaudeQuotaState(loadingWithOldData, confirmedDuringLoad)).toBe(
+      confirmedDuringLoad
+    );
+  });
+
+  test('a null usage-only plan preserves the known plan for the same identity', () => {
+    const previous = stampClaudeQuotaState(
+      { ...success(20, '2026-12-05T00:00:10Z'), planType: 'plan_max20' },
+      file,
+      source,
+      7
+    );
+    const incoming = stampClaudeQuotaState(
+      { ...success(30, '2026-12-05T00:00:20Z'), planType: null },
+      file,
+      source,
+      7
+    );
+    expect(mergeClaudeQuotaState(previous, incoming).planType).toBe('plan_max20');
   });
 
   test('a newer success replaces an older undated failure', () => {

@@ -11,6 +11,7 @@ import {
   type QuotaCacheGeneration,
 } from '@/stores';
 import { getQuotaCacheKey } from '@/utils/quota/identity';
+import { getQuotaSourceIdentity } from '@/utils/quota/identity';
 import {
   buildClaudeQuotaDataFromUsage,
   CLAUDE_CONFIG,
@@ -89,6 +90,7 @@ export function useAtelierSnapshot() {
               provider: (file.provider ?? file.type) === 'claude' ? 'claude' : 'codex',
               authIndex: typeof file.authIndex === 'string' ? file.authIndex : '',
               fileGeneration: generation.fileGenerations[file.name] ?? 0,
+              credentialIdentity: getQuotaSourceIdentity(file),
             };
             generations.set(quotaTargetKey(target), generation);
             return target;
@@ -154,14 +156,21 @@ export function useAtelierSnapshot() {
           if (success.provider !== 'claude') return;
           const generation = generations.get(quotaTargetKey(success));
           if (!generation) return;
-          const data = buildClaudeQuotaDataFromUsage(success.payload, t, success.observedAt, null);
+          const data = buildClaudeQuotaDataFromUsage(
+            success.payload,
+            t,
+            success.observedAt,
+            null,
+            success.observedSequence
+          );
           if (!data) return;
           const file = { name: success.name, authIndex: success.authIndex };
           const state = stampClaudeQuotaState(
             CLAUDE_CONFIG.buildSuccessState(data),
             file,
             generation,
-            revision
+            revision,
+            success.credentialIdentity
           );
           commitIfQuotaCacheCurrent(
             generation,
@@ -182,10 +191,12 @@ export function useAtelierSnapshot() {
             {
               ...CLAUDE_CONFIG.buildErrorState(t('atelier.quota_unavailable'), failure.statusCode),
               checkedAt: failure.checkedAt,
+              checkedSequence: failure.checkedSequence,
             },
             file,
             generation,
-            revision
+            revision,
+            failure.credentialIdentity
           );
           commitIfQuotaCacheCurrent(
             generation,

@@ -11,6 +11,7 @@ import type { AuthFileItem, ClaudeQuotaState } from '@/types';
 import { getStatusFromError, resolveQuotaErrorMessage } from '@/utils/quota';
 import { getQuotaCacheKey } from '@/utils/quota/identity';
 import { apiClient } from '@/services/api/client';
+import { nextQuotaObservationSequence } from '@/utils/quota/observationSequence';
 import { isRuntimeOnlyAuthFile, type QuotaProviderType } from '@/features/authFiles/constants';
 import { Button } from '@/components/ui/Button';
 import { IconRefreshCw } from '@/components/ui/icons';
@@ -95,8 +96,7 @@ export function AuthFileQuotaSection(props: AuthFileQuotaSectionProps) {
         adapter.buildLoadingState(),
         file,
         cacheGeneration,
-        connectionRevision,
-        new Date().toISOString()
+        connectionRevision
       ),
     }));
 
@@ -118,6 +118,8 @@ export function AuthFileQuotaSection(props: AuthFileQuotaSectionProps) {
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : t('common.unknown_error');
       const status = getStatusFromError(err);
+      const checkedAt = new Date().toISOString();
+      const checkedSequence = nextQuotaObservationSequence();
       commitIfQuotaCacheCurrent(cacheGeneration, () => {
         updateQuotaState((prev) => ({
           ...prev,
@@ -127,7 +129,8 @@ export function AuthFileQuotaSection(props: AuthFileQuotaSectionProps) {
             file,
             cacheGeneration,
             connectionRevision,
-            new Date().toISOString()
+            checkedAt,
+            checkedSequence
           ),
         }));
         showNotification(
