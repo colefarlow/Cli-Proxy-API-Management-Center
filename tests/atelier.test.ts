@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import {
   codexQuota,
   quotaWindow,
@@ -7,6 +8,34 @@ import {
 } from '../src/features/atelier/atelierData';
 
 describe('Atelier observations', () => {
+  test('desktop host labels use the native Mac computer name without changing route keys', () => {
+    const bridge = readFileSync(
+      new URL('../native/ProxyAtelier/ProxyBridge.swift', import.meta.url),
+      'utf8'
+    );
+    const windowController = readFileSync(
+      new URL('../native/ProxyAtelier/AtelierWindowController.swift', import.meta.url),
+      'utf8'
+    );
+    const layout = readFileSync(
+      new URL('../src/features/atelier/AtelierLayout.tsx', import.meta.url),
+      'utf8'
+    );
+    const adapter = readFileSync(
+      new URL('../src/services/api/nativeAdapter.ts', import.meta.url),
+      'utf8'
+    );
+
+    expect(bridge).toContain('SCDynamicStoreCopyComputerName');
+    expect(bridge).toContain('Host.current().localizedName');
+    expect(bridge).toContain('"Local Mac"');
+    expect(windowController).toContain('JSONSerialization.data(withJSONObject: bridge.hostLabels)');
+    expect(windowController).toContain(String.raw`hostLabels: \(hostLabelJSON)`);
+    expect(layout).toContain("window.proxyAtelier.hostLabels?.macbook || 'Local Mac'");
+    expect(layout).toContain("window.proxyAtelier.hostLabels?.linuxbox2 || 'LinuxBox2'");
+    expect(adapter).toContain("host: 'macbook' | 'linuxbox2'");
+    expect(bridge).toContain('["macbook", "linuxbox2"].contains(selection)');
+  });
   test('detects affinity TTL and retry credential-cap drift', () => {
     const checks = recommendationChecks(
       {

@@ -1,5 +1,6 @@
 import AppKit
 import Darwin
+import SystemConfiguration
 import WebKit
 
 final class ProxyBridge: NSObject, WKScriptMessageHandlerWithReply, URLSessionTaskDelegate {
@@ -21,6 +22,7 @@ final class ProxyBridge: NSObject, WKScriptMessageHandlerWithReply, URLSessionTa
     private(set) var pageContext = PageContext(
         host: UserDefaults.standard.string(forKey: "selectedProxyHost") == "linuxbox2" ? "linuxbox2" : "macbook"
     )
+    let hostLabels: [String: String]
     var onSwitchHost: (() -> Void)?
     private lazy var session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -28,6 +30,17 @@ final class ProxyBridge: NSObject, WKScriptMessageHandlerWithReply, URLSessionTa
         config.timeoutIntervalForResource = 300
         return URLSession(configuration: config, delegate: self, delegateQueue: nil)
     }()
+    override init() {
+        let computerName = (SCDynamicStoreCopyComputerName(nil, nil) as String?)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let localizedName = Host.current().localizedName?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let localLabel = [computerName, localizedName].compactMap { value in
+            value.flatMap { $0.isEmpty ? nil : $0 }
+        }.first ?? "Local Mac"
+        hostLabels = ["macbook": localLabel, "linuxbox2": "LinuxBox2"]
+        super.init()
+    }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
         guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.isFileURL == true,
               let payload = message.body as? [String: Any], let action = payload["action"] as? String else {

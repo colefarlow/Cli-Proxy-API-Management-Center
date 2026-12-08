@@ -35,6 +35,8 @@ final class AtelierWindowController: NSWindowController, WKNavigationDelegate, W
         let names = UserDefaults.standard.dictionary(forKey: "accountDisplayNames") as? [String: String] ?? [:]
         let nameData = (try? JSONSerialization.data(withJSONObject: names)) ?? Data("{}".utf8)
         let nameJSON = String(data: nameData, encoding: .utf8) ?? "{}"
+        let hostLabelData = (try? JSONSerialization.data(withJSONObject: bridge.hostLabels)) ?? Data("{}".utf8)
+        let hostLabelJSON = String(data: hostLabelData, encoding: .utf8) ?? "{}"
         let context = bridge.pageContext
         let script = """
         (() => {
@@ -43,6 +45,7 @@ final class AtelierWindowController: NSWindowController, WKNavigationDelegate, W
           const post = payload => window.webkit.messageHandlers.transport.postMessage({...payload, pageHost, pageGeneration});
           window.proxyAtelier = Object.freeze({
             host: pageHost,
+            hostLabels: \(hostLabelJSON),
             accountNames: \(nameJSON),
             renameAccount: (identity, value) => post({action:'renameAccount', identity, value}),
             request: payload => post({...payload, action:'request'}),

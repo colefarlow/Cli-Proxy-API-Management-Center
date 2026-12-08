@@ -116,8 +116,12 @@ export function AtelierLayout() {
                     value={window.proxyAtelier.host}
                     onChange={(event) => window.proxyAtelier?.switchHost(event.target.value)}
                   >
-                    <option value="macbook">MacBook</option>
-                    <option value="linuxbox2">LinuxBox2</option>
+                    <option value="macbook">
+                      {window.proxyAtelier.hostLabels?.macbook || 'Local Mac'}
+                    </option>
+                    <option value="linuxbox2">
+                      {window.proxyAtelier.hostLabels?.linuxbox2 || 'LinuxBox2'}
+                    </option>
                   </select>
                 </label>
               )}
