@@ -10,6 +10,7 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { copyToClipboard } from '@/utils/clipboard';
 import { getQuotaCacheKey } from '@/utils/quota/identity';
+import { isClaudeFile } from '@/utils/quota';
 import {
   QUOTA_PROVIDER_TYPES,
   clampCardPageSize,
@@ -44,6 +45,8 @@ import { useAuthFilesModels } from '@/features/authFiles/hooks/useAuthFilesModel
 import { useAuthFilesOauth } from '@/features/authFiles/hooks/useAuthFilesOauth';
 import { useAuthFilesPrefixProxyEditor } from '@/features/authFiles/hooks/useAuthFilesPrefixProxyEditor';
 import { useAuthFilesStatusBarCache } from '@/features/authFiles/hooks/useAuthFilesStatusBarCache';
+import { useOptionalAtelier } from '@/features/atelier/AtelierContext';
+import { atelierClaudeIdentity } from '@/features/atelier/quotaPolling';
 import {
   isAuthFilesStatusFilterMode,
   isAuthFilesSortMode,
@@ -85,6 +88,7 @@ export function AuthFilesPage() {
   const pageTransitionLayer = usePageTransitionLayer();
   const isCurrentLayer = pageTransitionLayer ? pageTransitionLayer.status === 'current' : true;
   const navigate = useNavigate();
+  const atelier = useOptionalAtelier();
 
   const [filter, setFilter] = useState<'all' | string>('all');
   const [statusFilterMode, setStatusFilterMode] = useState<AuthFilesStatusFilterMode>('all');
@@ -714,6 +718,10 @@ export function AuthFilesPage() {
                 manualRefreshing={manualRefreshing}
                 cooldownResetting={cooldownResetting}
                 quotaFilterType={activeQuotaFilter}
+                atelierClaudeQuota={atelier?.claudeCards[atelierClaudeIdentity(file)]}
+                onAtelierClaudeRefresh={
+                  atelier && isClaudeFile(file) ? () => atelier.refreshClaude(file) : undefined
+                }
                 statusBarCache={statusBarCache}
                 entranceDelayMs={cardEntranceDelay(index)}
                 onShowModels={showModels}

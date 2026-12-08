@@ -78,7 +78,7 @@ describe('Devin quota identity', () => {
     ]);
   });
 
-  test('retains filename deduplication for providers other than Devin', () => {
+  test('keeps conflicting auth indices separate for every provider', () => {
     const response = normalizeAuthFilesResponse({
       files: [
         { name: 'shared.json', provider: 'codex', auth_index: '1', email: 'first@example.test' },
@@ -86,9 +86,11 @@ describe('Devin quota identity', () => {
       ],
     });
 
-    expect(response.files).toHaveLength(1);
-    expect(response.files[0]?.name).toBe('shared.json');
-    expect(response.files[0]?.quota).toEqual({ remaining: 25 });
+    expect(response.files).toHaveLength(2);
+    expect(response.files.map((file) => [file.authIndex, file.quota])).toEqual([
+      ['1', undefined],
+      ['2', { remaining: 25 }],
+    ]);
   });
 
   test('stores identities independently and filename invalidation clears both only', () => {

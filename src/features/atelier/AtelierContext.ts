@@ -9,3 +9,4 @@ export const useAtelier = () => {
   if (!state) throw new Error('Atelier context missing');
   return state;
 };
+export const useOptionalAtelier = () => useContext(SnapshotContext);
