@@ -7,6 +7,7 @@ interface NativeResult {
 }
 interface DesktopConnection {
   host: 'macbook' | 'linuxbox2';
+  hostLabels?: { macbook: string; linuxbox2: string };
   accountNames: Record<string, string>;
   renameAccount: (identity: string, value: string) => Promise<void>;
   request: (payload: {
