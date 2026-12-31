@@ -2,6 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import {
   codexQuota,
+  observedQuota,
+  observedQuotaState,
   quotaWindow,
   recommendationChecks,
   summarizeAccounts,
@@ -123,6 +125,47 @@ describe('Atelier observations', () => {
     expect(known.find((check) => check.id === 'priority')?.state).toBe('off');
     expect(known.find((check) => check.id === 'affinity')?.state).toBe('on');
     expect(known.find((check) => check.id === 'websockets')?.state).toBe('on');
+  });
+  test('omits the Codex check only when every active account is known and none is Codex', () => {
+    const websockets = (accounts: Parameters<typeof recommendationChecks>[1]) =>
+      recommendationChecks({}, accounts, null).find((check) => check.id === 'websockets')?.state;
+    const claude = { name: 'a', provider: 'claude' };
+    expect(websockets([claude])).toBeUndefined();
+    expect(websockets([claude, { name: 'b', provider: 'codex', disabled: true }])).toBeUndefined();
+    expect(websockets([claude, { name: 'b', provider: 'codex' }])).toBe('off');
+    expect(websockets([claude, { name: 'b' }])).toBe('unknown');
+    expect(websockets([{ ...claude, disabled: true }])).toBe('unknown');
+    // Missing settings still need attention on a Claude-only host.
+    expect(recommendationChecks({}, [claude], null).every((c) => c.state === 'unknown')).toBe(true);
+  });
+  test('reuses a quota reading only while it is live and for the same account and host', () => {
+    const now = Date.parse('2026-01-01T12:00:00Z');
+    const file = { name: 'a', provider: 'claude', authIndex: '1' };
+    const short = { remaining: 0, resetsAt: '2026-01-01T13:00:00Z' };
+    const weekly = { remaining: 40, resetsAt: '2026-01-01T11:00:00Z' };
+    const reading = {
+      accounts: [file],
+      quotas: { a: { short, weekly, error: false } },
+      observedAt: new Date(now - 60_000),
+      connectionRevision: 3,
+      error: false,
+    };
+    const live = { short, weekly: null, error: false };
+    expect(observedQuota(reading, file, 3, now)).toEqual(live);
+    expect(observedQuotaState(live).windows).toMatchObject([
+      { id: 'five-hour', usedPercent: 100, resetAtMs: Date.parse(short.resetsAt) },
+    ]);
+    expect(observedQuota(null, file, 3, now)).toBeNull();
+    expect(observedQuota(reading, file, 4, now)).toBeNull();
+    expect(observedQuota({ ...reading, error: true }, file, 3, now)).toBeNull();
+    expect(observedQuota(reading, file, 3, now + 10 * 60_000)).toBeNull();
+    expect(observedQuota(reading, { ...file, authIndex: '2' }, 3, now)).toBeNull();
+    expect(observedQuota({ ...reading, accounts: [file, file] }, file, 3, now)).toBeNull();
+    const unindexed = { name: 'a', provider: 'claude' };
+    const unindexedReading = { ...reading, accounts: [unindexed] };
+    expect(observedQuota(reading, unindexed, 3, now)).toBeNull();
+    expect(observedQuota(unindexedReading, file, 3, now)).toBeNull();
+    expect(observedQuota(unindexedReading, unindexed, 3, now)).toBeNull();
   });
   test('requires every active Codex credential to enable WebSockets', () => {
     const checks = recommendationChecks(

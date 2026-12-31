@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from 'react';
+import { useContext, useState, type CSSProperties } from 'react';
 import { getAuthFileRefreshKey } from '@/features/authFiles/manualRefresh';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/Button';
@@ -32,6 +32,11 @@ import {
 import { deriveAuthFileIdentity } from '@/features/authFiles/identity';
 import { accountIdentity, useAccountNames } from '@/features/atelier/accountNames';
 import { RenameAccountButton } from '@/features/atelier/RenameAccountButton';
+import { SnapshotContext } from '@/features/atelier/AtelierContext';
+import { observedQuota } from '@/features/atelier/atelierData';
+import { claudeLimitNotice } from '@/features/authFiles/cooldowns';
+import { useNow } from '@/hooks/useNow';
+import { apiClient } from '@/services/api/client';
 import { resolveAuthFileQuotaType } from '@/features/authFiles/logic';
 import type { AuthFileStatusBarData } from '@/features/authFiles/hooks/useAuthFilesStatusBarCache';
 import { AuthFileQuotaSection } from '@/features/authFiles/components/AuthFileQuotaSection';
@@ -111,6 +116,14 @@ export function AuthFileCard(props: AuthFileCardProps) {
 
   const rawStatusMessage = getAuthFileStatusMessage(file);
   const hasStatusWarning = hasAuthFileStatusWarning(file);
+  const now = useNow();
+  // Null outside the Atelier layout, where there is no reading to reuse.
+  const observation = useContext(SnapshotContext);
+  const observed = observedQuota(observation, file, apiClient.getConnectionRevision(), now);
+  const limitNotice =
+    providerKey === 'claude'
+      ? claudeLimitNotice(rawStatusMessage, file.cooldownSnapshot, observed, now)
+      : null;
 
   const priorityValue = Number.isSafeInteger(file.priority) ? file.priority : undefined;
   const weightValue = Number.isSafeInteger(file.weight) ? file.weight : undefined;
@@ -191,7 +204,11 @@ export function AuthFileCard(props: AuthFileCardProps) {
       {rawStatusMessage && hasStatusWarning && (
         <div className={styles.warning} title={rawStatusMessage}>
           <IconInfo className={styles.warningIcon} size={14} />
-          <span>{rawStatusMessage}</span>
+          <span>
+            {limitNotice
+              ? t(limitNotice.key, { time: formatDateTimeValue(limitNotice.at, i18n.language) })
+              : rawStatusMessage}
+          </span>
         </div>
       )}
 
@@ -269,7 +286,12 @@ export function AuthFileCard(props: AuthFileCardProps) {
       )}
 
       {showQuotaLayout && quotaType && (
-        <AuthFileQuotaSection file={file} quotaType={quotaType} disableControls={disableControls} />
+        <AuthFileQuotaSection
+          file={file}
+          quotaType={quotaType}
+          disableControls={disableControls}
+          observed={observed}
+        />
       )}
 
       <footer className={styles.actions}>

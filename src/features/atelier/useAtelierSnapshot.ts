@@ -17,6 +17,7 @@ export interface AtelierSnapshot {
   quotas: Record<string, AccountQuota>;
   helper: HelperStatus | null;
   observedAt: Date | null;
+  connectionRevision: number | null;
 }
 const EMPTY: AtelierSnapshot = {
   accounts: [],
@@ -24,6 +25,7 @@ const EMPTY: AtelierSnapshot = {
   quotas: {},
   helper: null,
   observedAt: null,
+  connectionRevision: null,
 };
 
 export function useAtelierSnapshot() {
@@ -84,7 +86,14 @@ export function useAtelierSnapshot() {
           })
       );
       if (revision !== apiClient.getConnectionRevision()) return;
-      setSnapshot({ accounts: files.files, config, quotas, helper, observedAt: new Date() });
+      setSnapshot({
+        accounts: files.files,
+        config,
+        quotas,
+        helper,
+        observedAt: new Date(),
+        connectionRevision: revision,
+      });
       setError(false);
     } catch {
       if (revision === apiClient.getConnectionRevision()) setError(true);

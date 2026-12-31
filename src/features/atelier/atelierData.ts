@@ -1,4 +1,6 @@
 import type { AuthFileItem } from '@/types/authFile';
+import { formatQuotaResetTime } from '@/utils/quota/formatters';
+import { resolveResetMs } from '@/utils/quota/resetInstants';
 
 export type RecordValue = Record<string, unknown>;
 export const record = (value: unknown): RecordValue =>
@@ -47,6 +49,70 @@ export function codexQuota(rate: RecordValue): Pick<AccountQuota, 'weekly' | 'sh
   return {
     weekly: quotaWindow(windows.find((window) => window.limit_window_seconds === 604800)),
     short: quotaWindow(windows.find((window) => window.limit_window_seconds === 18000)),
+  };
+}
+
+/** Quota refreshes every 5 minutes; after two missed refreshes a reading is no longer live. */
+const OBSERVATION_MAX_AGE_MS = 10 * 60_000;
+
+export interface QuotaObservation {
+  accounts: AuthFileItem[];
+  quotas: Record<string, AccountQuota>;
+  observedAt: Date | null;
+  connectionRevision: number | null;
+  error: boolean;
+}
+
+/** Returns a reading only when it is recent and belongs to this account on this connection. */
+export function observedQuota(
+  observation: QuotaObservation | null,
+  file: AuthFileItem,
+  connectionRevision: number,
+  now: number
+): AccountQuota | null {
+  if (
+    !observation?.observedAt ||
+    observation.error ||
+    observation.connectionRevision !== connectionRevision ||
+    now - observation.observedAt.getTime() > OBSERVATION_MAX_AGE_MS
+  ) {
+    return null;
+  }
+  const matches = observation.accounts.filter((account) => account.name === file.name);
+  if (matches.length !== 1 || file.disabled) return null;
+  const authIndex = String(file.authIndex ?? '').trim();
+  if (!authIndex || authIndex !== String(matches[0].authIndex ?? '').trim()) return null;
+  const quota = observation.quotas[file.name];
+  if (!quota || quota.error) return null;
+  // Once a window's reset passes, its old percentage says nothing about the new window.
+  const live = (window: QuotaWindow | null) =>
+    window?.resetsAt && Date.parse(window.resetsAt) <= now ? null : window;
+  const short = live(quota.short);
+  const weekly = live(quota.weekly);
+  return short || weekly ? { short, weekly, error: false } : null;
+}
+
+/** Shapes a Claude reading for the existing account quota rows. */
+export function observedQuotaState(quota: AccountQuota) {
+  const row = (id: string, labelKey: string, window: QuotaWindow | null) =>
+    window
+      ? [
+          {
+            id,
+            label: id,
+            labelKey,
+            usedPercent: 100 - window.remaining,
+            resetLabel: formatQuotaResetTime(window.resetsAt ?? undefined),
+            resetAtMs: resolveResetMs([window.resetsAt]),
+          },
+        ]
+      : [];
+  return {
+    status: 'success' as const,
+    windows: [
+      ...row('five-hour', 'claude_quota.five_hour', quota.short),
+      ...row('seven-day', 'claude_quota.seven_day', quota.weekly),
+    ],
   };
 }
 
@@ -101,9 +167,22 @@ export function recommendationChecks(
   const rounds = retries['request-retry'];
   const credentialCap = retries['max-retry-credentials'];
   const streaming = record(record(config.requests).streaming);
-  const codex = accounts.filter(
-    (account) => (account.provider ?? account.type) === 'codex' && !account.disabled
-  );
+  const active = accounts.filter((account) => !account.disabled);
+  const codex = active.filter((account) => (account.provider ?? account.type) === 'codex');
+  // Only a known, Codex-free set of active accounts makes the Codex check irrelevant.
+  const codexApplies =
+    codex.length > 0 ||
+    !active.length ||
+    active.some((account) => ['', 'unknown'].includes(account.provider ?? account.type ?? ''));
+  const websockets: SetupCheck = {
+    id: 'websockets',
+    state: !codex.length
+      ? 'unknown'
+      : codex.every((account) => account.websockets === true)
+        ? 'on'
+        : 'off',
+    value: 'Codex',
+  };
   const check = (id: string, value: unknown, expected: unknown, display: string): SetupCheck => ({
     id,
     state: value === undefined ? 'unknown' : value === expected ? 'on' : 'off',
@@ -145,15 +224,7 @@ export function recommendationChecks(
       'quota',
       String(routing['session-affinity-rebind-on'] ?? '—')
     ),
-    {
-      id: 'websockets',
-      state: !codex.length
-        ? 'unknown'
-        : codex.every((account) => account.websockets === true)
-          ? 'on'
-          : 'off',
-      value: 'Codex',
-    },
+    ...(codexApplies ? [websockets] : []),
     check(
       'cooldown',
       record(routing.cooldown)['disable-cooling'],
