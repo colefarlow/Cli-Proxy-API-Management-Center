@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { claudeLimitNotice } from '../src/features/authFiles/cooldowns';
 
 // The quota host binds CSS-module classes at import time, which Bun cannot render.
 // Keep these source contracts small; browser checks cover the actual card interactions.
@@ -61,6 +62,43 @@ describe('auth file card presentation contract', () => {
       expect(messages.weight_hint).toContain('<settingsLink>');
       expect(messages.weight_hint).toContain('</settingsLink>');
       expect(messages.weight_tooltip).toBe(messages.weight_hint.replace(/<\/?settingsLink>/g, ''));
+    }
+  });
+
+  test('explains a Claude limit only when confirmed and keeps other failures raw', () => {
+    const now = Date.parse('2026-01-01T12:00:00Z');
+    const soon = '2026-01-01T13:00:00Z';
+    const later = '2026-01-03T12:00:00Z';
+    const limit = '{"type":"error","error":{"type":"rate_limit_error","message":"Error"}}';
+    const quota = (remaining: number, weeklyReset: string | null) => ({
+      short: { remaining, resetsAt: soon },
+      weekly: { remaining, resetsAt: weeklyReset },
+      error: false,
+    });
+    const cooldown = (reason: string) => ({
+      receivedAtMs: now,
+      records: [{ scope: 'credential' as const, reason, retryAt: soon, remainingSeconds: 3600 }],
+    });
+    const paused = cooldown('credential_quota');
+    const resets = { key: 'auth_files.claude_limit_resets', at: later };
+    const retry = { key: 'auth_files.claude_limit_retry', at: soon };
+    const unknown = { key: 'auth_files.claude_limit_unknown' };
+    expect(claudeLimitNotice(limit, undefined, quota(0, later), now)).toEqual(resets);
+    expect(claudeLimitNotice(limit, undefined, quota(0, null), now)).toEqual(unknown);
+    for (const message of [limit, 'credential_quota', `credential_quota: ${limit}`]) {
+      expect(claudeLimitNotice(message, paused, null, now)).toEqual(retry);
+    }
+    // Unconfirmed, elapsed, or different problems keep the original message.
+    expect(claudeLimitNotice(limit, undefined, quota(20, later), now)).toBeNull();
+    expect(claudeLimitNotice(limit, cooldown('unauthorized'), null, now)).toBeNull();
+    expect(claudeLimitNotice(limit, paused, null, now + 3_600_000)).toBeNull();
+    for (const message of [
+      'invalid_grant',
+      '{"error":{"type":"authentication_error","message":"rate_limit_error"}}',
+      `unauthorized ${limit}`,
+      '{broken}',
+    ]) {
+      expect(claudeLimitNotice(message, paused, quota(0, later), now)).toBeNull();
     }
   });
 
